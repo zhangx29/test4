@@ -212,6 +212,17 @@ The P&L template procedure returns one row per legal entity and counterparty and
 
 To add another procedure later: add an entry in `stored_procs.yaml`, look at its columns with `--show`, then set `procedure:` and `source: sp` on the dataset it feeds (`values`, `credit_spreads`, `ssa`, `history`; for sensitivities, `procedure` and `control_procedure` on each file). A procedure that returns something new, such as FVA01, needs a dataset and a table first.
 
+### Switching the CSV inputs to procedures (Daily Balances.py)
+
+`values`, `ssa` and `history` now carry the procedures that `Daily Balances.py` uses to write their CSV files: `cva_balance`, `fva_balance` and `xva_balance` in `stored_procs.yaml`. A `procedure:` list merges several results the way the script does: a left join on the first one, on `merge_on`, keeping each procedure's `columns`, with `fill_blank: 0` where the script uses `fillna(0)`. An item's `params` replaces registry values for that use, e.g. `P_ShowTotalOnly: 'True'` for the desk totals and the SSA list as `P_CPTY_CODE`. They stay on `source: csv` until the parity check passes:
+
+```bat
+rem runs each procedure and compares it with the CSV already in the folder; loads nothing
+python -m xva_landing.parity --config landing\desk_csv.yaml --as-of 2026-11-24 --as-of 2026-11-25 --as-of 2026-10-30
+```
+
+It lists columns or rows found on one side only and values that differ by more than `tolerance`, and ends with the datasets that are ready. Switch those to `source: sp` (or try a run first with `--source values=sp`). History from the procedure adds the day's desk totals; earlier days stay in the store. Sensitivities, their controls and XVA_ALL01 still need their scripts before they can switch.
+
 ## Counterparty variants (XVATEST)
 
 Test calculations of a counterparty, such as `XVATEST-CHT` and `XVATEST-CHT2` next to `CHT`, load every day next to the official data and can be compared in the chat, but never reach a total.
