@@ -75,3 +75,53 @@ procedures:
       P_CPTY_CODE: '{cpty_codes}'
       P_ShowTotalOnly: true
       P_ExcludedCpty: [XVATEST, CMLEASE]
+
+  # ---- Balances by counterparty (Daily Balances.py, "Balance template") --------------------------------
+  # P_ShowTotalOnly is the text 'False' / 'True' as in the script. desk_csv.yaml sets it to 'True' for the
+  # desk totals (history) and P_CPTY_CODE to the SSA list for the SSA file.
+  # CONFIRM p_ReportingCCY: the script asks for USD; the store labels every value CAD (reporting_currency).
+  cva_balance:
+    description: CVA, CVACO and DVACO by legal entity and counterparty
+    db: CVA@CMDB
+    sp: APP_CVA_FVA2_REPORT.SP_GET_CptyCVA_FVA2_TS
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_CVAType: CVA
+      P_IsLiTES: true
+      P_IsBMOFG: true
+      p_SCENARIO: BASE
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: 'False'
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+      p_ReportingCCY: USD
+  fva_balance:
+    description: FVA by legal entity and counterparty
+    db: CVA@CMDB
+    sp: APP_FVA2_REPORT.SP_GET_CptyFVA2_TS
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_IsLiTES: true
+      p_SCENARIO: BASE
+      P_IsBMOFG: true
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: 'False'
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+      p_ReportingCCY: USD
+  xva_balance:
+    description: Total XVA by legal entity and counterparty
+    db: CVA@CMDB
+    sp: APP_XVA_FVA2_REPORT.SP_GET_CptyXVA_FVA2_TimeSeries
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_IsLiTES: true
+      P_IsBMOFG: true
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: 'False'
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+      p_ReportingCCY: USD

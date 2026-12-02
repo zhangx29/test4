@@ -48,6 +48,11 @@ def _scaled(v, scale):
         return v
 
 
+def _same_day(text: str, d: date) -> bool:
+    m, day, y = text.split(" ")[0].split("/")
+    return date(int(y), int(m), int(day)) == d
+
+
 def _file_rows(name: str) -> list[dict]:
     with open(VALUES_FOLDER / name, newline="", encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
@@ -81,6 +86,18 @@ def run_sp(db: str, sp: str, params: dict):
         rows = _select(pnl_rows(params["p_PERIODSTART"], params["P_XVAType"]), params)
         return rows
     d = params.get("p_PERIODSTART")
+    balance = {"APP_CVA_FVA2_REPORT.SP_GET_CptyCVA_FVA2_TS": ["CVA", "CVACO", "DVACO"],
+               "APP_FVA2_REPORT.SP_GET_CptyFVA2_TS": ["FVA"],
+               "APP_XVA_FVA2_REPORT.SP_GET_CptyXVA_FVA2_TimeSeries": ["XVA"]}.get(sp)
+    if balance:  # Daily Balances.py procedures: one row per entity and counterparty, or the desk total
+        cob = datetime(d.year, d.month, d.day)
+        if params["P_ShowTotalOnly"] == "True":
+            name = next(p.name for p in VALUES_FOLDER.glob(f"XVA_CVA_CVACO_DVACO_FVA_2*_{d:%Y%m%d}.csv"))
+            row = next(r for r in _file_rows(name) if _same_day(r["COB_DATE"], d))
+            return [{"COB_DATE": cob, **{c: float(row[c]) for c in balance}, "ROW_TYPE": "TOTAL"}]
+        rows = _select(_with_variants(_file_rows(f"XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{d:%Y%m%d}.csv")), params)
+        return [{"COB_DATE": cob, "INTERNAL_ENTITY": r["INTERNAL_ENTITY"], "CPTY_CODE": r["CPTY_CODE"],
+                 "CPTY_NAME": f"Name of {r['CPTY_CODE']}", **{c: float(r[c]) for c in balance}} for r in rows]
     if sp == "APP_TEST.SP_GET_XVA_BY_CPTY":  # values, as in the by_Cpty file
         return _select(_with_variants(_file_rows(f"XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{d:%Y%m%d}.csv")), params)
     if sp == "APP_TEST.SP_GET_XVA_ALL01":    # credit spread sensitivities, attributes and curve

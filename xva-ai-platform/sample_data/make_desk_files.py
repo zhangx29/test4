@@ -160,11 +160,9 @@ def write_day(folder: Path, d: date, history_start: date) -> None:
     hist, day = [], history_start
     while day <= d:
         if day.weekday() < 5:
-            if day == d:
-                t = {m: sum(v[m] for v in vals.values()) for m in ("CVA", "CVACO", "DVACO", "FVA")}
-            else:
-                k = 1 + (day.toordinal() % 11) * 0.002
-                t = {m: sum(v[m] for v in vals.values()) * k for m in ("CVA", "CVACO", "DVACO", "FVA")}
+            # each day's total is that day's counterparty sum, so every history file agrees on past days
+            day_vals = vals if day == d else _values(rng, day)
+            t = {m: sum(v[m] for v in day_vals.values()) for m in ("CVA", "CVACO", "DVACO", "FVA")}
             hist.append([f"{day.month}/{day.day}/{day.year}", *(round(t[m], 2) for m in ("CVA", "CVACO", "DVACO", "FVA")),
                          round(t["CVA"] + t["DVACO"] + t["FVA"], 2)])
         day += timedelta(days=1)

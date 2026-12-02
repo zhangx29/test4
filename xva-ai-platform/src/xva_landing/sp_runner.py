@@ -238,6 +238,48 @@ def to_table(result: Any) -> tuple[list[str], list[list[str]]]:
     raise ProcedureError(f"Unexpected procedure result type {type(result).__name__}; expected a table")
 
 
+def merge_tables(parts: list[tuple[list[str], list[list[str]]]], on: list[str],
+                 fill: str | None = None) -> tuple[list[str], list[list[str]]]:
+    """Left-join tables on key columns, like pandas df1.merge(df2, how="left", on=keys): every row of the first
+    table, with the other tables' columns where the keys match. fill replaces blank non-key cells, in each
+    table before the join and in the result (fillna(fill) in the notebook)."""
+    def filled(header: list[str], rows: list[list[str]]) -> list[list[str]]:
+        if fill is None:
+            return rows
+        return [[c if (h in on or c != "") else fill for h, c in zip(header, r)] for r in rows]
+
+    for header, _ in parts:
+        missing = [k for k in on if k not in header]
+        if missing:
+            raise ProcedureError(f"merge: a procedure result has no key columns {missing}; it has {header}")
+    header, rows = parts[0][0], filled(*parts[0])
+    out_header = list(header)
+    out = [list(r) for r in rows]
+    key_idx = [header.index(k) for k in on]
+    for h2, r2 in parts[1:]:
+        r2 = filled(h2, r2)
+        k2 = [h2.index(k) for k in on]
+        extra = [i for i, h in enumerate(h2) if h not in on]
+        clash = [h2[i] for i in extra if h2[i] in out_header]
+        if clash:
+            raise ProcedureError(f"merge: columns {clash} come from more than one procedure; keep them in one only")
+        lookup: dict[tuple[str, ...], list[str]] = {}
+        for r in r2:
+            key = tuple(_key(r[i]) for i in k2)
+            if key in lookup:
+                raise ProcedureError(f"merge: key {key} appears twice in one procedure's result")
+            lookup[key] = r
+        out_header += [h2[i] for i in extra]
+        for r in out:
+            match = lookup.get(tuple(_key(r[i]) for i in key_idx))
+            r += [match[i] if match else "" for i in extra]
+    return out_header, filled(out_header, out)
+
+
+def _key(v: str) -> str:
+    return (v or "").strip().upper()
+
+
 def save_csv(header: list[str], rows: list[list[str]], path: str | Path,
              rename: dict[str, str] | None = None) -> Path:
     path = Path(path)

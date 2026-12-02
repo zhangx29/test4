@@ -463,33 +463,68 @@ class Fetcher:
             pattern = self.file_prefix + pattern
         if mode == "csv":
             return _file(self.cfg, self.folder, pattern, d) if pattern else None
-        name = entry.get(procedure_key)
-        if not name:
+        spec = entry.get(procedure_key)
+        if not spec:
             if procedure_key == "procedure":
                 raise SetupError(f"{label}: source is sp but no procedure is set in desk_csv.yaml")
             return None
-        from .sp_runner import ProcedureError, run_procedure, save_csv
+        from .sp_runner import ProcedureError, merge_tables, save_csv
 
-        proc = self.registry["procedures"].get(name)
-        if proc is None:
-            raise SetupError(f"{label}: procedure {name} is not in {self.registry['_path']}")
-        if self.param_overrides:
-            from dataclasses import replace
-
-            proc = replace(proc, params={k: self.param_overrides.get(k, v) for k, v in proc.params.items()})
         save_as = entry.get("save_as") or (pattern if pattern and not any(ch in pattern for ch in "*?[") else
                                            f"{label}_{{yyyymmdd}}.csv")
         if entry.get("save_as") and self.file_prefix:
             save_as = self.file_prefix + save_as
         out = self.sp_folder(d) / save_as.replace("{yyyymmdd}", d.strftime("%Y%m%d"))
         try:
-            header, rows = run_procedure(self.backend, proc, d, d, d, self.cpty_codes)
+            if isinstance(spec, list):  # several procedures merged into one table, as a notebook would
+                section = self.cfg.get(dataset) or {}
+                on = entry.get("merge_on") or section.get("merge_on")
+                if not on:
+                    raise SetupError(f"{label}: several procedures need merge_on (the key columns) in desk_csv.yaml")
+                fill = entry.get("fill_blank", section.get("fill_blank"))
+                parts = [self._run(item, d, label) for item in spec]
+                header, rows = merge_tables(parts, on, None if fill is None else str(fill))
+                names = ", ".join(self._proc(item, label).sp for item in spec)
+            else:
+                header, rows = self._run(spec, d, label)
+                names = self._proc(spec, label).sp
         except ProcedureError as exc:
             res.sp_errors.append(f"{label}: {exc}")
             return None
         rename = entry.get("rename") or (self.cfg.get(dataset) or {}).get("rename")
-        res.notes.append(f"{label}: {len(rows):,} rows from {proc.sp} saved to {out.name}")
+        res.notes.append(f"{label}: {len(rows):,} rows from {names} saved to {out.name}")
         return save_csv(header, rows, out, rename)
+
+    def _proc(self, item: str | dict[str, Any], label: str) -> Any:
+        """The registry entry for a procedure item: a name, or {name, params, columns} where params replace the
+        registry's values for this use (e.g. P_ShowTotalOnly) and columns keeps only those columns."""
+        from dataclasses import replace
+
+        name = item if isinstance(item, str) else item.get("name")
+        proc = self.registry["procedures"].get(name)
+        if proc is None:
+            raise SetupError(f"{label}: procedure {name} is not in {self.registry['_path']}")
+        local = {} if isinstance(item, str) else (item.get("params") or {})
+        unknown = [k for k in local if k not in proc.params]
+        if unknown:
+            raise SetupError(f"{label}: {name} has no parameters {unknown} in {self.registry['_path']}")
+        params = {k: local.get(k, v) for k, v in proc.params.items()}
+        params = {k: self.param_overrides.get(k, v) for k, v in params.items()}  # variants: e.g. P_ExcludedCpty
+        return replace(proc, params=params)
+
+    def _run(self, item: str | dict[str, Any], d: date, label: str) -> tuple[list[str], list[list[str]]]:
+        from .sp_runner import ProcedureError, run_procedure
+
+        proc = self._proc(item, label)
+        header, rows = run_procedure(self.backend, proc, d, d, d, self.cpty_codes)
+        columns = None if isinstance(item, str) else item.get("columns")
+        if columns:
+            missing = [c for c in columns if c not in header]
+            if missing:
+                raise ProcedureError(f"{proc.name} ({proc.sp}) returned no columns {missing}; it has {header}")
+            idx = [header.index(c) for c in columns]
+            header, rows = list(columns), [[r[i] for i in idx] for r in rows]
+        return header, rows
 
 
 def _missing(res: DayResult, label: str, d: date, required: bool) -> None:

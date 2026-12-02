@@ -28,9 +28,14 @@ drop_zero_sensitivities: true   # zero cells are not stored (sums are unchanged;
 unmapped_columns: fail    # fail | ignore: what to do with a sensitivity column no rule below recognises
 
 values:                   # required every day
-  source: csv
-  # procedure: xva_by_cpty       # when source: sp - a procedure in stored_procs.yaml returning these columns
+  source: csv             # sp = the three balance procedures below, merged as Daily Balances.py does
   pattern: XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{yyyymmdd}.csv
+  procedure:              # left join on the first, blanks -> 0 (fillna(0)), same columns as the CSV
+    - {name: cva_balance, columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, CVA, CVACO, DVACO]}
+    - {name: fva_balance, columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, FVA]}
+    - {name: xva_balance, columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, XVA]}
+  merge_on: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE]
+  fill_blank: 0
   id_columns: {as_of: COB_DATE, legal_entity: INTERNAL_ENTITY, counterparty_id: CPTY_CODE}
   components: [CVA, CVACO, DVACO, FVA]   # file columns, one per component
   report_as: {DVACO: DVA}                # stored and reported under this name (the desk reports DVACO as DVA)
@@ -92,13 +97,26 @@ credit_spreads:           # optional; XVA_ALL01: one row per counterparty, no da
     - {regex: '^CPTY_CR01_1pct$', asset_class: CR, risk_factor: CPTY_CDS, measure: cr01_1pct}
 
 ssa:                      # optional; tags the counterparties listed here with segment SSA
-  source: csv
+  source: csv             # sp = the balance procedures for the SSA list (Daily Balances.py, "for SSA")
   pattern: XVA_CVA_CVACO_DVACO_FVA_SSA_{yyyymmdd}.csv
   id_column: CPTY_CODE
+  procedure:              # CONFIRM the list: the script shows 7 names (the last read as 'A SIADB')
+    - {name: cva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB'},
+       columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, CVA, CVACO, DVACO]}
+    - {name: fva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB'},
+       columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, FVA]}
+    - {name: xva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB'},
+       columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, XVA]}
+  merge_on: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE]   # no fill, as in the script
 
 history:                  # optional; desk totals for every date from the start date to the file date
-  source: csv
+  source: csv             # sp = the day's desk totals (P_ShowTotalOnly 'True'); earlier days stay in the store
   pattern: XVA_CVA_CVACO_DVACO_FVA_[0-9]*_{yyyymmdd}.csv
+  procedure:
+    - {name: cva_balance, params: {P_ShowTotalOnly: 'True'}, columns: [COB_DATE, CVA, CVACO, DVACO]}
+    - {name: fva_balance, params: {P_ShowTotalOnly: 'True'}, columns: [COB_DATE, FVA]}
+    - {name: xva_balance, params: {P_ShowTotalOnly: 'True'}, columns: [COB_DATE, XVA]}
+  merge_on: [COB_DATE]
   date_column: COB_DATE
   components: [CVA, CVACO, DVACO, FVA]
   report_as: {DVACO: DVA}
