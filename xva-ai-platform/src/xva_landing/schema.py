@@ -92,10 +92,34 @@ def rename_measure(path: str | Path, old: str, new: str) -> dict[str, int]:
     return counts
 
 
+RUN_TABLES = ("xva_value", "xva_sensitivity", "xva_pnl_explain", "xva_pnl_actual", "xva_cpty_curve", "mfl_result")
+
+
+def purge_old_runs(path: str | Path, confirm: bool = False) -> dict[str, int]:
+    """Rows of runs that are no longer any date's official run (a reload keeps the earlier run for audit).
+    With confirm, delete them; otherwise only count them. data_status, landing_log and the desk history are
+    kept as they are."""
+    counts = {}
+    with db.connect(path) as con:
+        ensure_schema(con)
+        keep = "EXISTS (SELECT 1 FROM data_status ds WHERE ds.as_of = t.as_of AND ds.run_id = t.run_id)"
+        for table in RUN_TABLES:
+            counts[table] = con.execute(f"SELECT COUNT(*) FROM {table} t WHERE NOT {keep}").fetchone()[0]
+        if confirm:
+            with con.transaction():
+                for table in RUN_TABLES:
+                    con.execute(f"DELETE FROM {table} WHERE run_id IN (SELECT DISTINCT t.run_id FROM {table} t "
+                                f"WHERE NOT {keep})")
+    return counts
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Create an empty curated store (or add missing tables)")
     p.add_argument("--store", required=True, help="path ending .duckdb (DuckDB) or .sqlite (SQLite)")
     p.add_argument("--rename-measure", nargs=2, metavar=("OLD", "NEW"), help="rename a component, e.g. DVACO DVA")
+    p.add_argument("--purge-old-runs", action="store_true",
+                   help="count rows of earlier runs that reloads replaced; add --confirm to delete them")
+    p.add_argument("--confirm", action="store_true", help="with --purge-old-runs: delete, not just count")
     a = p.parse_args()
     path = create_store(a.store)
     print(f"Store ready: {path} ({db.backend_for(path)}); tables: {', '.join(TABLES)}")
@@ -103,6 +127,10 @@ def main() -> None:
         counts = rename_measure(path, *a.rename_measure)
         print(f"Renamed {a.rename_measure[0]} to {a.rename_measure[1]}: "
               + ", ".join(f"{t} {n} rows" for t, n in counts.items()))
+    if a.purge_old_runs:
+        counts = purge_old_runs(path, a.confirm)
+        what = "Deleted" if a.confirm else "Would delete (add --confirm to delete)"
+        print(f"{what} rows of replaced runs: " + ", ".join(f"{t} {n:,}" for t, n in counts.items()))
 
 
 if __name__ == "__main__":

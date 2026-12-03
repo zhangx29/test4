@@ -15,6 +15,7 @@ LAYOUT = "wide"                     # "long" answers one row per driver instead,
 # test variants the fake database holds: code -> (official counterparty, scale applied to its numbers)
 VARIANTS = {"XVATEST-100IN": ("100IN", 1.25), "XVATEST-100IN2": ("100IN", 0.8), "XVATEST-102BK": ("102BK", 1.1)}
 ID_COLUMNS = {"COB_DATE", "INTERNAL_ENTITY", "CPTY_CODE"}
+RATE = 1.0  # tests set this to mimic a different p_ReportingCCY for the balance procedures
 
 
 def _select(rows: list[dict], params: dict) -> list[dict]:
@@ -91,13 +92,20 @@ def run_sp(db: str, sp: str, params: dict):
                "APP_XVA_FVA2_REPORT.SP_GET_CptyXVA_FVA2_TimeSeries": ["XVA"]}.get(sp)
     if balance:  # Daily Balances.py procedures: one row per entity and counterparty, or the desk total
         cob = datetime(d.year, d.month, d.day)
-        if params["P_ShowTotalOnly"] == "True":
-            name = next(p.name for p in VALUES_FOLDER.glob(f"XVA_CVA_CVACO_DVACO_FVA_2*_{d:%Y%m%d}.csv"))
-            row = next(r for r in _file_rows(name) if _same_day(r["COB_DATE"], d))
-            return [{"COB_DATE": cob, **{c: float(row[c]) for c in balance}, "ROW_TYPE": "TOTAL"}]
+        if params["P_ShowTotalOnly"] == "True":  # one desk-total row per date from start to end
+            end = params["p_PERIODEND"]
+            name = next(p.name for p in VALUES_FOLDER.glob(f"XVA_CVA_CVACO_DVACO_FVA_2*_{end:%Y%m%d}.csv"))
+            out = []
+            for r in _file_rows(name):
+                m, day, y = r["COB_DATE"].split(" ")[0].split("/")
+                when = date(int(y), int(m), int(day))
+                if d <= when <= end:
+                    out.append({"COB_DATE": datetime(when.year, when.month, when.day),
+                                **{c: float(r[c]) * RATE for c in balance}, "ROW_TYPE": "TOTAL"})
+            return out
         rows = _select(_with_variants(_file_rows(f"XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{d:%Y%m%d}.csv")), params)
         return [{"COB_DATE": cob, "INTERNAL_ENTITY": r["INTERNAL_ENTITY"], "CPTY_CODE": r["CPTY_CODE"],
-                 "CPTY_NAME": f"Name of {r['CPTY_CODE']}", **{c: float(r[c]) for c in balance}} for r in rows]
+                 "CPTY_NAME": f"Name of {r['CPTY_CODE']}", **{c: float(r[c]) * RATE for c in balance}} for r in rows]
     if sp == "APP_TEST.SP_GET_XVA_BY_CPTY":  # values, as in the by_Cpty file
         return _select(_with_variants(_file_rows(f"XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{d:%Y%m%d}.csv")), params)
     if sp == "APP_TEST.SP_GET_XVA_ALL01":    # credit spread sensitivities, attributes and curve

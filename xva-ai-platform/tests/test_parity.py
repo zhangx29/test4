@@ -38,6 +38,7 @@ def setup(tmp_path, monkeypatch):
     store.dictionary.cache_clear()
     yield conf, folder, tmp_path, ".duckdb" if db.duckdb_available() else ".sqlite"
     store.dictionary.cache_clear()
+    fake_sp.RATE = 1.0
 
 
 def test_the_script_procedures_match_the_csv_files(setup, capsys):
@@ -141,3 +142,36 @@ def test_a_column_the_procedure_does_not_return_is_reported(setup, capsys):
     conf.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     assert parity.main(["--config", str(conf), "--as-of", "2026-11-24", "--dataset", "values"]) == 1
     assert "returned no columns ['FVA_USD']" in capsys.readouterr().out
+
+
+def test_switching_currency_reloads_and_purges_the_old_runs(setup, monkeypatch, capsys):
+    """USD CSVs loaded first; then the procedures in CAD (fake rate 1.4), every day reloaded, the whole desk
+    history fetched again in one call, and the replaced USD rows deleted."""
+    from xva_landing.schema import purge_old_runs
+
+    conf, folder, tmp, suffix = setup
+    st = tmp / f"s{suffix}"
+    base = ["--config", str(conf), "--store", str(st), "--source", "pnl_explain=off", "--source", "variants=off"]
+    assert ldc.main([*base, "--from", "2026-11-23", "--to", "2026-11-24"]) == 0
+    monkeypatch.setenv("XVA_STORE_PATH", str(st))
+    usd = tools.call("get_xva_summary", {"as_of": D2}).totals.total
+    usd_oct = tools.call("get_xva_history", {"start": "2026-10-01", "end": D2}).points[0].total
+
+    fake_sp.RATE = 1.4
+    sp = ["--source", "values=sp", "--source", "ssa=sp", "--source", "history=sp"]
+    assert ldc.main([*base, *sp, "--from", "2026-11-23", "--to", "2026-11-24", "--reload"]) == 0
+    assert ldc.main([*base, *sp, "--as-of", "2026-11-24", "--history-from", "2026-10-01"]) == 0
+    capsys.readouterr()
+
+    before = purge_old_runs(st)
+    assert before["xva_value"] > 0 and before["xva_sensitivity"] > 0   # the replaced runs, kept for audit
+    assert tools.call("get_xva_summary", {"as_of": D2}).totals.total == pytest.approx(usd * 1.4)
+    assert purge_old_runs(st, confirm=True) == before
+    assert set(purge_old_runs(st).values()) == {0}
+    assert tools.call("get_xva_summary", {"as_of": D2}).totals.total == pytest.approx(usd * 1.4)
+    history = tools.call("get_xva_history", {"start": "2026-10-01", "end": D2})
+    assert history.points[0].total == pytest.approx(usd_oct * 1.4)  # the whole history is in CAD now
+    assert tools.call("get_xva_sensitivities", {"asset_class": "IR", "as_of": D2}).rows  # still there
+
+    # --history-from needs one date and history from procedures
+    assert ldc.main([*base, "--as-of", "2026-11-24", "--history-from", "2026-10-01"]) == 2

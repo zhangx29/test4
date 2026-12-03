@@ -404,6 +404,7 @@ class Fetcher:
         self._backend, self._registry, self.cpty_codes = backend, None, cpty_codes
         # used for counterparty variants: parameters replaced on every call, and a prefix on file names
         self.param_overrides, self.file_prefix = param_overrides or {}, file_prefix
+        self.history_from: date | None = None  # --history-from: desk totals from this date in one call
 
     def for_variants(self, spec: dict[str, Any], codes: list[str] | None) -> Fetcher:
         """The same procedures and backend, for variant counterparties: every dataset takes the variants'
@@ -482,11 +483,12 @@ class Fetcher:
                 if not on:
                     raise SetupError(f"{label}: several procedures need merge_on (the key columns) in desk_csv.yaml")
                 fill = entry.get("fill_blank", section.get("fill_blank"))
-                parts = [self._run(item, d, label) for item in spec]
+                start = self.history_from if dataset == "history" else None
+                parts = [self._run(item, d, label, start) for item in spec]
                 header, rows = merge_tables(parts, on, None if fill is None else str(fill))
                 names = ", ".join(self._proc(item, label).sp for item in spec)
             else:
-                header, rows = self._run(spec, d, label)
+                header, rows = self._run(spec, d, label, self.history_from if dataset == "history" else None)
                 names = self._proc(spec, label).sp
         except ProcedureError as exc:
             res.sp_errors.append(f"{label}: {exc}")
@@ -512,11 +514,12 @@ class Fetcher:
         params = {k: self.param_overrides.get(k, v) for k, v in params.items()}  # variants: e.g. P_ExcludedCpty
         return replace(proc, params=params)
 
-    def _run(self, item: str | dict[str, Any], d: date, label: str) -> tuple[list[str], list[list[str]]]:
+    def _run(self, item: str | dict[str, Any], d: date, label: str,
+             start: date | None = None) -> tuple[list[str], list[list[str]]]:
         from .sp_runner import ProcedureError, run_procedure
 
         proc = self._proc(item, label)
-        header, rows = run_procedure(self.backend, proc, d, d, d, self.cpty_codes)
+        header, rows = run_procedure(self.backend, proc, start or d, d, d, self.cpty_codes)
         columns = None if isinstance(item, str) else item.get("columns")
         if columns:
             missing = [c for c in columns if c not in header]
@@ -922,6 +925,9 @@ def main(argv: list[str] | None = None) -> int:
     when.add_argument("--list", action="store_true", help="show the dates in the folder and their load status")
     p.add_argument("--to", dest="date_to", help="last date of a range")
     p.add_argument("--reload", action="store_true", help="with --all or a range: also reload dates already loaded")
+    p.add_argument("--history-from", metavar="DATE",
+                   help="with history from stored procedures and one date: fetch the desk totals from DATE up to "
+                        "that date in one call, replacing those days (e.g. after changing p_ReportingCCY)")
     p.add_argument("--variants-only", action="store_true",
                    help="load only the counterparty variants (landing/variants.yaml) for the dates, not official data")
     p.add_argument("--find-variants", action="store_true",
@@ -943,6 +949,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SetupError("variants are off: add a variants section to desk_csv.yaml, or drop --source variants=off")
         if a.find_variants and not a.as_of:
             raise SetupError("--find-variants needs --as-of")
+        if a.history_from:
+            if not a.as_of or fx.source("history") != "sp":
+                raise SetupError("--history-from needs --as-of and history from stored procedures (source: sp)")
+            fx.history_from = date.fromisoformat(a.history_from)
         mapping: list[dict[str, str]] = []
         if variants_on:
             from .variants import VARIANT_SOURCE, load_mapping
