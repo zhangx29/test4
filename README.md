@@ -223,6 +223,8 @@ python -m xva_landing.parity --config landing\desk_csv.yaml --as-of 2026-11-24 -
 
 It lists columns or rows found on one side only and values that differ by more than `tolerance`, and ends with the datasets that are ready. Switch those to `source: sp` (or try a run first with `--source values=sp`). History from the procedure adds the day's desk totals; earlier days stay in the store. Sensitivities, their controls and XVA_ALL01 still need their scripts before they can switch.
 
+**Changing the balance currency (p_ReportingCCY) after the switch.** Change it in the three balance entries of `stored_procs.yaml`, then reload every date you keep with `--from ... --to ... --reload`, fetch the whole desk history again in one call per procedure with `--as-of t-1 --history-from 2021-01-04`, and, once the answers look right, delete the replaced runs with `python -m xva_landing.schema --store <store> --purge-old-runs` (counts only) and then `--purge-old-runs --confirm`. Copy the store file first.
+
 ## Counterparty variants (XVATEST)
 
 Test calculations of a counterparty, such as `XVATEST-CHT` and `XVATEST-CHT2` next to `CHT`, load every day next to the official data and can be compared in the chat, but never reach a total.
