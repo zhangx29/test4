@@ -125,3 +125,116 @@ procedures:
       P_ShowTotalOnly: 'False'
       P_ExcludedCpty: [XVATEST, CMLEASE]
       p_ReportingCCY: USD
+
+  # ---- Sensitivities by counterparty (XVA Risks.py, "Greek template") -----------------------------------
+  # The sensitivity files use P_ShowTotalOnly 'False'; their _Cons_ control files the same procedure with
+  # 'True' (set per use in desk_csv.yaml). The script translates with recursive=False, hence `translate`.
+  # No p_ReportingCCY parameter: CONFIRM the currency these come in.
+  cva_sens:
+    description: CVA sensitivities by legal entity and counterparty
+    db: CVA@CMDB
+    sp: APP_SENS_FVA2_REPORT.SP_GET_CptyGreekTimeSeries
+    translate: {recursive: false}
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_XVAType: CVA
+      P_IsLiTES: true
+      P_IsBMOFG: true
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: 'False'
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+  fva_sens:
+    description: FVA sensitivities by legal entity and counterparty
+    db: CVA@CMDB
+    sp: APP_SENS_FVA2_REPORT.SP_GET_CptyGreekTimeSeries
+    translate: {recursive: false}
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_XVAType: FVA
+      P_IsLiTES: true
+      P_IsBMOFG: true
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: 'False'
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+  xva_sens:
+    description: XVA sensitivities by legal entity and counterparty
+    db: CVA@CMDB
+    sp: APP_SENS_FVA2_REPORT.SP_GET_CptyGreekTimeSeries
+    translate: {recursive: false}
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_XVAType: XVA
+      P_IsLiTES: true
+      P_IsBMOFG: true
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: 'False'
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+
+  # ---- Credit spread sensitivities, curve and rating (Daily CR01.py) -> XVA_ALL01 ------------------------
+  # Combined by xva_landing/builders/daily_cr01.py (credit_spreads -> build in desk_csv.yaml).
+  fva01_cpty:
+    description: FVA01 by legal entity and counterparty (FVA to BMO funding and CDS spreads, counterparty CDS)
+    db: CVA@CMDB
+    sp: APP_CR01_REPORT.SP_GET_LITES_FVA01_TimeSeries
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_SOURCE_SYSTEM: LITES
+      p_SCENARIO: BASE
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: false
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+  bank01:
+    description: CVA/DVA CR01 to BMO's own credit spread (p_IsCloseout Y or N, set by the builder)
+    db: CVA@CMDB
+    sp: APP_CR01_REPORT.SP_GET_BankCR01CVADVA_TS
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_SOURCE_SYSTEM: LITES
+      p_SUB_SYSTEM: FO
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: false
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+      p_IsCloseout: N
+  cpty01:
+    description: CVA/DVA CR01 to the counterparty's credit spread (p_IsCloseout Y or N, set by the builder)
+    db: CVA@CMDB
+    sp: APP_CR01_REPORT.SP_GET_CptyCR01CVADVA_TS
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      P_SOURCE_SYSTEM: LITES
+      p_SUB_SYSTEM: FO
+      P_Internal_Entity: null
+      P_CPTY_CODE: '{cpty_codes}'
+      P_ShowTotalOnly: false
+      P_ExcludedCpty: [XVATEST, CMLEASE]
+      p_IsCloseout: N
+  used_curve:
+    description: Credit curve, rating and customer type used for each counterparty
+    db: CVA@CMDB
+    sp: APP_CREDIT_REPORT.SP_GET_UsedCreditCurve
+    params:
+      p_COB_Date: '{as_of}'
+      P_CPTY_CODE: '{cpty_codes}'
+  cpty_spreads:
+    description: CDS spread levels by credit curve and tenor (all curves)
+    db: CVA@CMDB
+    sp: APP_CREDIT_REPORT.SP_GET_Cpty_Spread_History
+    params:
+      p_PERIODSTART: '{start}'
+      p_PERIODEND: '{end}'
+      p_SUB_SYSTEM: FO
+      p_SPREAD_TYPE: CDS
+      P_CPTY_CODE: null
+      p_CREDIT_CURVE: null
+      p_BACK_FILL: 'TRUE'

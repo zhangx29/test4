@@ -49,6 +49,7 @@ NON_ZERO = {"CAD_PV01_6MO", "CAD_PV01_1YR", "CAD_PV01_2YR", "CAD_PV01_3YR", "CAD
             "USDCAD_UPGAMMA", "USDCAD_UPGAMMA_CAD01", "NG_DELTA_BAL0YR", "NG_DELTA_BAL1YR", "OIL_DELTA_BAL1YR",
             "AECO_BASIS_DELTA_BAL0YR", "XAU_FX_PARALLEL", "EQ_DELTA"}
 CS_CURVES = ["BMO_CASH", "BMO_CDS", "CPTY_CDS"]
+GOVERNMENT = ["145RICHM"]  # Government.csv: counterparties typed Gov in XVA_ALL01
 CS_TENORS = ["6m", "12m", "24m", "36m", "48m", "60m", "84m", "120m", "180m", "240m", "360m", "600m"]
 
 
@@ -205,8 +206,13 @@ def write_day(folder: Path, d: date, history_start: date) -> None:
             row += [round(sum(buckets), 2)] + buckets
         rating = 30 + (sum(map(ord, cp)) % 15)
         base = 20 + rating
-        row += [rating, f"FS:{rating}", "FS", *(round(base * (1 + 0.5 * (m / 600) ** 0.5), 4) for m in months),
-                "LOW_IG" if rating > 38 else "S_P_D", round(r.uniform(-15, 0), 4)]
+        mth = [round(base * (1 + 0.5 * (m / 600) ** 0.5), 4) for m in months]
+        # as Daily CR01.py: type from the rating (Gov from Government.csv); CR01 = sum CPTY_CDS x MTH x 0.01
+        cpty_type = ("Gov" if cp in GOVERNMENT else "HIGH_IG" if rating < 25 else "LOW_IG" if rating <= 35
+                     else "S_P_D")
+        cpty_cds = row[2 * (len(CS_TENORS) + 1) + 1:]
+        cr01 = sum(cpty_cds[i] * mth[i] * 0.01 for i in range(len(months)))
+        row += [rating, f"FS:{rating}", "FS", *mth, cpty_type, round(cr01, 6)]
         cs_rows.append([cp, *row])
     _write(folder / f"XVA_ALL01_{ymd}.csv", ["CPTY_CODE", *cs_cols, *extra], cs_rows)
 
@@ -214,6 +220,7 @@ def write_day(folder: Path, d: date, history_start: date) -> None:
 def build(folder: str | Path, dates: list[date], history_start: date = date(2026, 10, 1)) -> Path:
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    _write(folder / "Government.csv", ["CPTY_CODE"], [[cp] for cp in GOVERNMENT])
     for d in dates:
         write_day(folder, d, history_start)
     return folder

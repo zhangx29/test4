@@ -42,12 +42,16 @@ values:                   # required every day
   total_column: XVA                      # checked against the dictionary's in_total components
 
 sensitivities:            # optional; each file is one XVA component
-  source: csv             # sp: give each file a procedure: (and control_procedure: for its _Cons_ control)
+  source: csv             # sp = the Greek procedures below, as XVA Risks.py runs them
   id_columns: {as_of: COB_DATE, legal_entity: INTERNAL_ENTITY, counterparty_id: CPTY_CODE}
-  files:
-    - {pattern: 'CVA_Sens_{yyyymmdd}.csv', component: CVA, control: 'CVA_Sens_Cons_{yyyymmdd}.csv'}
-    - {pattern: 'FVA_Sens_{yyyymmdd}.csv', component: FVA, control: 'FVA_Sens_Cons_{yyyymmdd}.csv'}
-    - {pattern: 'XVA_Sens_{yyyymmdd}.csv', component: XVA, control: 'XVA_Sens_Cons_{yyyymmdd}.csv'}
+  fill_blank: 0           # blanks -> 0, as fillna(0) in the script (files and control files)
+  files:                  # each file: its procedure; the _Cons_ control: the same with P_ShowTotalOnly 'True'
+    - {pattern: 'CVA_Sens_{yyyymmdd}.csv', component: CVA, control: 'CVA_Sens_Cons_{yyyymmdd}.csv',
+       procedure: cva_sens, control_procedure: {name: cva_sens, params: {P_ShowTotalOnly: 'True'}}}
+    - {pattern: 'FVA_Sens_{yyyymmdd}.csv', component: FVA, control: 'FVA_Sens_Cons_{yyyymmdd}.csv',
+       procedure: fva_sens, control_procedure: {name: fva_sens, params: {P_ShowTotalOnly: 'True'}}}
+    - {pattern: 'XVA_Sens_{yyyymmdd}.csv', component: XVA, control: 'XVA_Sens_Cons_{yyyymmdd}.csv',
+       procedure: xva_sens, control_procedure: {name: xva_sens, params: {P_ShowTotalOnly: 'True'}}}
   sum_check: {XVA: [CVA, FVA]}           # per column, XVA_Sens = CVA_Sens + FVA_Sens
   columns:                               # first matching rule wins; {name} copies a named group from the regex
     # Interest rates: CCY_PV01 is the parallel shift, CCY_PV01_<tenor> the tenor points (also CORRASOFR basis)
@@ -78,8 +82,11 @@ sensitivities:            # optional; each file is one XVA component
     - {regex: '^CARRY_1D$', asset_class: CARRY, risk_factor: CARRY, measure: carry_1d}
 
 credit_spreads:           # optional; XVA_ALL01: one row per counterparty, no date or entity column
-  source: csv
+  source: csv             # sp = the CR01 and credit procedures combined as Daily CR01.py does (a builder)
   pattern: XVA_ALL01_{yyyymmdd}.csv
+  build: xva_landing.builders.daily_cr01:build   # procedures fva01_cpty, bank01, cpty01, used_curve, cpty_spreads
+  build_options: {}        # government_file: '<path>\Government.csv' (counterparties typed Gov); default:
+                           # Government.csv in the CSV folder above, where Daily CR01.py reads it
   component: XVA          # sensitivities of total XVA
   id_columns: {counterparty_id: CPTY_CODE}
   attributes:             # file column -> counterparty attribute (latest loaded date wins)
@@ -100,12 +107,12 @@ ssa:                      # optional; tags the counterparties listed here with s
   source: csv             # sp = the balance procedures for the SSA list (Daily Balances.py, "for SSA")
   pattern: XVA_CVA_CVACO_DVACO_FVA_SSA_{yyyymmdd}.csv
   id_column: CPTY_CODE
-  procedure:              # CONFIRM the list: the script shows 7 names (the last read as 'A SIADB')
-    - {name: cva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB'},
+  procedure:              # the 8 SSA names in XVA Risks.py (Daily Balances.py has 7, with 'A SIADB')
+    - {name: cva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB,PRSASK'},
        columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, CVA, CVACO, DVACO]}
-    - {name: fva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB'},
+    - {name: fva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB,PRSASK'},
        columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, FVA]}
-    - {name: xva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB'},
+    - {name: xva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB,PRSASK'},
        columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, XVA]}
   merge_on: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE]   # no fill, as in the script
 

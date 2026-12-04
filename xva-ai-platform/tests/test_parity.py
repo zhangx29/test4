@@ -175,3 +175,116 @@ def test_switching_currency_reloads_and_purges_the_old_runs(setup, monkeypatch, 
 
     # --history-from needs one date and history from procedures
     assert ldc.main([*base, "--as-of", "2026-11-24", "--history-from", "2026-10-01"]) == 2
+
+
+# ---------------------------------------------------------------- sensitivities and XVA_ALL01 (XVA Risks.py, Daily CR01.py)
+
+
+def test_sensitivities_and_all01_match_the_csv_files(setup, capsys):
+    pytest.importorskip("pandas")  # the XVA_ALL01 builder uses pandas, as the script does
+    conf, folder, tmp, _ = setup
+    assert parity.main(["--config", str(conf), "--as-of", "2026-11-23", "--as-of", "2026-11-24",
+                        "--dataset", "sensitivities", "--dataset", "credit_spreads"]) == 0
+    out = capsys.readouterr().out
+    for label in ("sens_CVA", "sens_FVA", "sens_XVA", "control_CVA", "control_FVA", "control_XVA", "credit_spreads"):
+        assert f"2026-11-24 {label}: identical" in out, out
+    assert "Ready to switch to source: sp: credit_spreads, sensitivities" in out
+    saved = tmp / "spo" / "20261124"
+    assert (saved / "CVA_Sens_Cons_20261124.csv").exists() and (saved / "XVA_ALL01_20261124.csv").exists()
+
+
+def test_everything_from_procedures_gives_the_same_answers(setup, monkeypatch):
+    pytest.importorskip("pandas")  # the XVA_ALL01 builder uses pandas, as the script does
+    conf, folder, tmp, suffix = setup
+    from_csv, from_sp = tmp / f"csv{suffix}", tmp / f"sp{suffix}"
+    args = ["--config", str(conf), "--from", "2026-11-23", "--to", "2026-11-24", "--source", "pnl_explain=off",
+            "--source", "variants=off"]
+    assert ldc.main(["--store", str(from_csv), *args]) == 0
+    assert ldc.main(["--store", str(from_sp), *args, "--source", "all=sp", "--source", "pnl_explain=off",
+                     "--source", "variants=off"]) == 0
+
+    def answers():
+        out = [tools.call("get_xva_sensitivities", {"as_of": D2, "asset_class": ac, "group_by": "counterparty",
+                                                    "top_n": 200, "component": comp}).model_dump(exclude={"provenance"})
+               for ac in ("IR", "FX", "CO", "CR") for comp in ("CVA", "XVA")]
+        cp = tools.call("search_counterparties", {"query": "145RICHM"}).matches[0]
+        return out + [(cp.rating, cp.credit_curve, cp.cpty_type, cp.customer_type)]
+
+    monkeypatch.setenv("XVA_STORE_PATH", str(from_csv))
+    expected = answers()
+    monkeypatch.setenv("XVA_STORE_PATH", str(from_sp))
+    got = answers()
+    assert got[-1] == expected[-1] and got[-1][2] == "Gov"
+    for x, y in zip(got, expected):
+        assert _diff(x, y) is None, _diff(x, y)
+
+
+def test_daily_cr01_builder_follows_the_script():
+    """A small case worked by hand: two entities summed, a missing Bank01 row (the script's sum goes blank,
+    then 0), a DEFAULT rating, a curve without spreads, a government counterparty."""
+    pytest.importorskip("pandas")  # the XVA_ALL01 builder uses pandas, as the script does
+    import pandas as pd
+
+    from xva_landing.builders import daily_cr01
+
+    cob = pd.Timestamp("2026-11-24")
+    keys = lambda e, c: {"COB_DATE": cob, "INTERNAL_ENTITY": e, "CPTY_CODE": c}  # noqa: E731
+    sfx = daily_cr01._suffix
+
+    def fva(e, c, v):
+        row = keys(e, c)
+        for t in daily_cr01.TENORS:
+            row[f"FVA_BANK01{sfx(t, 'fva')}"] = v
+            row[f"FVA_RBTBANKCDS01{sfx(t, 'fva')}"] = 2 * v
+            row[f"FVA_CDS01{sfx(t, 'fva')}"] = 3 * v
+        return row
+
+    def cr01(prefix, name, e, c, v):
+        return dict(keys(e, c), **{f"{prefix}_{name}{sfx(t, 'cr01')}": v for t in daily_cr01.TENORS})
+
+    tables = {
+        "fva01_cpty": pd.DataFrame([fva("BMO", "AAA", 1.0), fva("BCML", "AAA", 1.0), fva("BMO", "BBB", 10.0)]),
+        ("bank01", "N"): pd.DataFrame([cr01("CVA", "Bank01", "BMO", "AAA", 5.0), cr01("CVA", "Bank01", "BCML", "AAA", 5.0)]),
+        ("bank01", "Y"): pd.DataFrame([cr01("DVA", "Bank01", e, c, 1.0) for e, c in (("BMO", "AAA"), ("BCML", "AAA"),
+                                                                                    ("BMO", "BBB"))]),
+        ("cpty01", "N"): pd.DataFrame([cr01("CVA", "CPTY01", e, c, 7.0) for e, c in (("BMO", "AAA"), ("BCML", "AAA"),
+                                                                                    ("BMO", "BBB"), ("BMO", "ZZZ"))]),
+        ("cpty01", "Y"): pd.DataFrame([cr01("DVA", "CPTY01", e, c, 0.5) for e, c in (("BMO", "AAA"), ("BCML", "AAA"),
+                                                                                    ("BMO", "BBB"))]),
+        "used_curve": pd.DataFrame([{"CPTY_CODE": "AAA", "RRATING": "DEFAULT", "CVA_CURVE": "C1", "CUSTOMER_TYPE": "FS"},
+                                    {"CPTY_CODE": "BBB", "RRATING": "30", "CVA_CURVE": "C9", "CUSTOMER_TYPE": "BK"}]),
+        "cpty_spreads": pd.DataFrame([{"CREDIT_CURVE": "C1", **{f"MTH{m}": 100.0 for m in daily_cr01.TENOR_MONTHS}},
+                                      {"CREDIT_CURVE": "C1", **{f"MTH{m}": 999.0 for m in daily_cr01.TENOR_MONTHS}}]),
+    }
+
+    class Ctx:
+        options = {"government_file": None}
+        folder = Path(".")
+
+        def __init__(self, gov):
+            self.gov = gov
+
+        def run(self, name, params=None):
+            return tables[(name, params["p_IsCloseout"]) if params else name].copy()
+
+        def path(self, p):
+            return self.gov
+
+        error = staticmethod(lambda m: RuntimeError(m))
+
+    import tempfile
+
+    gov = Path(tempfile.mkdtemp()) / "Government.csv"
+    gov.write_text("CPTY_CODE\nBBB\n", encoding="utf-8")
+    out = daily_cr01.build(Ctx(gov)).set_index("CPTY_CODE")
+    assert list(out.index) == ["AAA", "BBB"]  # ZZZ has no FVA01 row, so it is not in the file
+    assert out.loc["AAA", "BMO_CASH_Parallel"] == 2.0                 # 1 + 1 over the two entities
+    assert out.loc["AAA", "BMO_CDS_6m"] == (2 + 5 + 1) * 2            # both entities
+    assert out.loc["BBB", "BMO_CDS_6m"] == 0                          # no Bank01 non-close-out row: blank -> 0
+    assert out.loc["AAA", "CPTY_CDS_600m"] == (3 + 7 + 0.5) * 2
+    assert out.loc["AAA", "RATING"] == 53 and out.loc["AAA", "CPTY_TYPE"] == "S_P_D"   # DEFAULT -> 53
+    assert out.loc["BBB", "CPTY_TYPE"] == "Gov" and out.loc["BBB", "RATING"] == 30
+    assert out.loc["AAA", "MTH60"] == 100.0                           # first row per credit curve
+    assert out.loc["BBB", "MTH60"] == 0 and out.loc["BBB", "CPTY_CR01_1pct"] == 0   # curve C9 has no spreads
+    assert out.loc["AAA", "CPTY_CR01_1pct"] == pytest.approx(sum((3 + 7 + 0.5) * 2 * 100 * 0.01 for _ in range(12)))
+    assert list(out.columns)[-2:] == ["CPTY_TYPE", "CPTY_CR01_1pct"]

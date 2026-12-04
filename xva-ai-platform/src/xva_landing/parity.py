@@ -81,6 +81,10 @@ def _entries(cfg: dict[str, Any], dataset: str) -> list[tuple[str, dict[str, Any
     return [(dataset, section, "pattern", "procedure")] if section else []
 
 
+def _has_proc(entry: dict[str, Any], key: str) -> bool:
+    return bool(entry.get(key) or (key == "procedure" and entry.get("build")))
+
+
 def compare_files(csv_path: Path, sp_path: Path, keys: list[str], date_formats: list[str], tolerance: float,
                   only_sp_dates: str | None = None) -> tuple[int, int, list[str]]:
     """(rows, columns, problems). only_sp_dates: compare only the CSV rows whose value in that date column
@@ -93,9 +97,13 @@ def compare_files(csv_path: Path, sp_path: Path, keys: list[str], date_formats: 
         problems.append(f"columns only in the CSV: {only_csv}")
     if only_sp:
         problems.append(f"columns only in the procedure result: {only_sp}")
-    missing_keys = [k for k in keys if k not in h1 or k not in h2]
-    if missing_keys:
-        return len(r1), len(h1), problems + [f"key columns {missing_keys} are not in both files"]
+    keys = [k for k in keys if k in h1 and k in h2]  # a key in one file only is listed above as a column
+    if not keys:  # e.g. a control file of desk totals: compare row by row
+        keys = ["#row"]
+        for i, r in enumerate(r1, 1):
+            r["#row"] = str(i)
+        for i, r in enumerate(r2, 1):
+            r["#row"] = str(i)
 
     def norm(col: str, v: str | None) -> Any:
         v = (v or "").strip()
@@ -157,7 +165,7 @@ def check_day(cfg: dict[str, Any], folder: Path, d: date, datasets: list[str], f
         for label, entry, pattern_key, proc_key in _entries(cfg, dataset):
             c = Comparison(dataset, label, d)
             out.append(c)
-            if not entry.get(proc_key):
+            if not _has_proc(entry, proc_key):
                 c.skipped = f"no {proc_key} set in desk_csv.yaml"
                 continue
             csv_path = _file(cfg, folder, entry[pattern_key], d) if entry.get(pattern_key) else None
@@ -193,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(a.config)
         folder = Path(os.path.expandvars(a.folder or cfg["folder"]))
         fx = Fetcher(cfg, folder)
-        datasets = a.dataset or [ds for ds in CHECKED if any(e.get(k) for _, e, _, k in _entries(cfg, ds))]
+        datasets = a.dataset or [ds for ds in CHECKED if any(_has_proc(e, k) for _, e, _, k in _entries(cfg, ds))]
         from .sp_runner import resolve_date
 
         def when(text: str) -> date:

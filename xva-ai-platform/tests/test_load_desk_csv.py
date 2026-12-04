@@ -72,7 +72,7 @@ def test_loads_all_dates_and_tools_answer(desk, capsys):
 
     found = tools.call("search_counterparties", {"query": "1SE"}).matches[0]
     assert found.counterparty_id == "1SEBK" and found.segment == "SSA"
-    assert found.rating and found.credit_curve.startswith("FS:") and found.cpty_type in ("LOW_IG", "S_P_D")
+    assert found.rating and found.credit_curve.startswith("FS:") and found.cpty_type in ("LOW_IG", "S_P_D", "Gov")
 
     # every asset class in the desk's header list lands, with the dictionary's first measure as default
     for asset_class, measure in [("FX", "delta"), ("CO", "delta"), ("EQ", "delta"), ("CARRY", "carry_1d"),

@@ -73,10 +73,11 @@ class MflBackend:
             self._db = pymfl.DbUtils()
         return self._pymfl
 
-    def run(self, db: str, sp: str, params: dict[str, Any]) -> Any:
+    def run(self, db: str, sp: str, params: dict[str, Any], translate: dict[str, Any] | None = None) -> Any:
         pymfl = self._start()
         result = self._db.Query(db, sp, list(params.keys()), list(params.values()), None)
-        return pymfl.translator.translate(result)
+        # translate: options for pymfl.translator.translate, e.g. {recursive: false} as in XVA Risks.py
+        return pymfl.translator.translate(result, **(translate or {}))
 
     def add_business_days(self, d: date, n: int, calendar: str) -> date:
         pymfl = self._start()
@@ -94,7 +95,7 @@ class CallableBackend:
         except (ImportError, AttributeError) as exc:
             raise ProcedureError(f"Can't load backend callable {target!r}: {exc}") from exc
 
-    def run(self, db: str, sp: str, params: dict[str, Any]) -> Any:
+    def run(self, db: str, sp: str, params: dict[str, Any], translate: dict[str, Any] | None = None) -> Any:
         return self._fn(db, sp, params)
 
     def add_business_days(self, d: date, n: int, calendar: str) -> date:
@@ -130,6 +131,7 @@ class Procedure:
     sp: str
     params: dict[str, Any]
     description: str = ""
+    translate: dict[str, Any] | None = None
 
 
 def load_registry(path: str | Path) -> dict[str, Any]:
@@ -144,7 +146,7 @@ def load_registry(path: str | Path) -> dict[str, Any]:
             if not _SAFE.match(value):
                 raise ProcedureError(f"{path.name}: procedure {name} has a missing or unsafe {field_}: {value!r}")
         procs[name] = Procedure(name, spec["db"], spec["sp"], dict(spec.get("params") or {}),
-                                spec.get("description", ""))
+                                spec.get("description", ""), dict(spec["translate"]) if spec.get("translate") else None)
     reg["procedures"] = procs
     reg["_path"] = str(path)
     return reg
@@ -172,16 +174,38 @@ def render_params(proc: Procedure, start: date, end: date, as_of: date | None = 
     return out
 
 
-def run_procedure(backend: Backend, proc: Procedure, start: date, end: date, as_of: date | None = None,
-                  cpty_codes: list[str] | None = None) -> tuple[list[str], list[list[str]]]:
+def run_raw(backend: Backend, proc: Procedure, start: date, end: date, as_of: date | None = None,
+            cpty_codes: list[str] | None = None) -> Any:
+    """The procedure's result as the backend returns it (a pandas DataFrame from MFL)."""
     params = render_params(proc, start, end, as_of, cpty_codes)
     try:
-        result = backend.run(proc.db, proc.sp, params)
+        if proc.translate:
+            return backend.run(proc.db, proc.sp, params, translate=proc.translate)  # type: ignore[call-arg]
+        return backend.run(proc.db, proc.sp, params)
     except ProcedureError:
         raise
     except Exception as exc:  # the database or MFL said no; keep the message for the status notes
         raise ProcedureError(f"{proc.name} ({proc.sp}) failed: {type(exc).__name__}: {exc}") from exc
-    return to_table(result)
+
+
+def run_procedure(backend: Backend, proc: Procedure, start: date, end: date, as_of: date | None = None,
+                  cpty_codes: list[str] | None = None) -> tuple[list[str], list[list[str]]]:
+    return to_table(run_raw(backend, proc, start, end, as_of, cpty_codes))
+
+
+def to_frame(result: Any) -> Any:
+    """A pandas DataFrame from what a backend returned (MFL already gives one)."""
+    import pandas as pd
+
+    if hasattr(result, "columns") and hasattr(result, "itertuples"):
+        return result
+    if result is None:
+        return pd.DataFrame()
+    if isinstance(result, tuple) and len(result) == 2:
+        return pd.DataFrame(list(result[1]), columns=list(result[0]))
+    if isinstance(result, (list, dict)):
+        return pd.DataFrame(result)
+    raise ProcedureError(f"Unexpected procedure result type {type(result).__name__}; expected a table")
 
 
 # ---------------------------------------------------------------- results

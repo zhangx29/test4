@@ -465,7 +465,8 @@ class Fetcher:
         if mode == "csv":
             return _file(self.cfg, self.folder, pattern, d) if pattern else None
         spec = entry.get(procedure_key)
-        if not spec:
+        build = entry.get("build") if procedure_key == "procedure" else None
+        if not spec and not build:
             if procedure_key == "procedure":
                 raise SetupError(f"{label}: source is sp but no procedure is set in desk_csv.yaml")
             return None
@@ -476,13 +477,26 @@ class Fetcher:
         if entry.get("save_as") and self.file_prefix:
             save_as = self.file_prefix + save_as
         out = self.sp_folder(d) / save_as.replace("{yyyymmdd}", d.strftime("%Y%m%d"))
+        section = self.cfg.get(dataset) or {}
+        rename = entry.get("rename") or section.get("rename")
+        if build:  # a builder combines several procedures in Python, as the desk's script does
+            try:
+                frame = self._build(build, entry, d, label)
+            except ProcedureError as exc:
+                res.sp_errors.append(f"{label}: {exc}")
+                return None
+            if rename:
+                frame = frame.rename(columns=rename)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            frame.to_csv(out, index=False)
+            res.notes.append(f"{label}: {len(frame):,} rows from {build} saved to {out.name}")
+            return out
+        fill = entry.get("fill_blank", section.get("fill_blank"))
         try:
             if isinstance(spec, list):  # several procedures merged into one table, as a notebook would
-                section = self.cfg.get(dataset) or {}
                 on = entry.get("merge_on") or section.get("merge_on")
                 if not on:
                     raise SetupError(f"{label}: several procedures need merge_on (the key columns) in desk_csv.yaml")
-                fill = entry.get("fill_blank", section.get("fill_blank"))
                 start = self.history_from if dataset == "history" else None
                 parts = [self._run(item, d, label, start) for item in spec]
                 header, rows = merge_tables(parts, on, None if fill is None else str(fill))
@@ -490,12 +504,33 @@ class Fetcher:
             else:
                 header, rows = self._run(spec, d, label, self.history_from if dataset == "history" else None)
                 names = self._proc(spec, label).sp
+                if fill is not None:  # fillna(fill) in the script
+                    rows = [[c if c != "" else str(fill) for c in r] for r in rows]
         except ProcedureError as exc:
             res.sp_errors.append(f"{label}: {exc}")
             return None
-        rename = entry.get("rename") or (self.cfg.get(dataset) or {}).get("rename")
         res.notes.append(f"{label}: {len(rows):,} rows from {names} saved to {out.name}")
         return save_csv(header, rows, out, rename)
+
+    def _build(self, target: str, entry: dict[str, Any], d: date, label: str) -> Any:
+        module, _, func = str(target).partition(":")
+        if not module.startswith("xva_landing.builders.") or not func:
+            raise SetupError(f"{label}: build must be xva_landing.builders.<module>:<function>, not {target!r}")
+        import importlib
+
+        from .sp_runner import ProcedureError
+
+        try:
+            fn = getattr(importlib.import_module(module), func)
+        except (ImportError, AttributeError) as exc:
+            raise SetupError(f"{label}: can't load builder {target}: {exc}") from exc
+        ctx = BuildContext(self, entry, d, label)
+        try:
+            return fn(ctx)
+        except (ProcedureError, SetupError):
+            raise
+        except Exception as exc:  # pandas or data problems inside the builder: report, don't crash the load
+            raise ProcedureError(f"builder {target} failed: {type(exc).__name__}: {exc}") from exc
 
     def _proc(self, item: str | dict[str, Any], label: str) -> Any:
         """The registry entry for a procedure item: a name, or {name, params, columns} where params replace the
@@ -528,6 +563,32 @@ class Fetcher:
             idx = [header.index(c) for c in columns]
             header, rows = list(columns), [[r[i] for i in idx] for r in rows]
         return header, rows
+
+
+class BuildContext:
+    """What a builder gets: run(name, params) -> pandas DataFrame of a registered procedure for the date (with
+    the dataset's variant settings applied), options (build_options), folder, path() and error()."""
+
+    def __init__(self, fx: Fetcher, entry: dict[str, Any], d: date, label: str) -> None:
+        self._fx, self.date, self.label = fx, d, label
+        self.options: dict[str, Any] = dict(entry.get("build_options") or {})
+        self.folder = fx.folder
+
+    def run(self, name: str, params: dict[str, Any] | None = None) -> Any:
+        from .sp_runner import run_raw, to_frame
+
+        proc = self._fx._proc({"name": name, "params": params or {}}, self.label)
+        return to_frame(run_raw(self._fx.backend, proc, self.date, self.date, self.date, self._fx.cpty_codes))
+
+    @staticmethod
+    def path(p: str | Path) -> Path:
+        return Path(os.path.expandvars(str(p)))
+
+    @staticmethod
+    def error(message: str) -> Exception:
+        from .sp_runner import ProcedureError
+
+        return ProcedureError(message)
 
 
 def _missing(res: DayResult, label: str, d: date, required: bool) -> None:

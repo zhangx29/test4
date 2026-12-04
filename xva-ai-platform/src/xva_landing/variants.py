@@ -129,7 +129,7 @@ def read_variants(cfg: dict[str, Any], folder: Path, d: date, fx: Fetcher,
         raise SetupError(f"variants: datasets can be {', '.join(VARIANT_DATASETS)}; not {unknown}")
 
     def needs_procedure(entries: list[dict[str, Any]], what: str) -> bool:
-        if mode == "sp" and not all(e.get("procedure") for e in entries):
+        if mode == "sp" and not all(e.get("procedure") or e.get("build") for e in entries):
             vres.notes.append(f"variant {what} skipped: {what} has no procedure in desk_csv.yaml yet")
             return True
         return False
