@@ -225,7 +225,34 @@ It lists columns or rows found on one side only and values that differ by more t
 
 **Sensitivities and XVA_ALL01 from procedures.** `cva_sens`, `fva_sens` and `xva_sens` (XVA Risks.py's Greek template, `APP_SENS_FVA2_REPORT.SP_GET_CptyGreekTimeSeries`) feed the three sensitivity files; each `_Cons_` control file is the same procedure with `P_ShowTotalOnly: 'True'`, and `fill_blank: 0` stands for the script's `fillna(0)`. XVA_ALL01 is built by `xva_landing/builders/daily_cr01.py`, a port of Daily CR01.py: it runs `fva01_cpty`, `bank01` and `cpty01` (close-out Y and N), `used_curve` and `cpty_spreads`, adds the FVA01 and CR01 columns into BMO_CASH / BMO_CDS / CPTY_CDS by tenor, sums over legal entities, adds rating, curve and spreads, sets CPTY_TYPE (with Government.csv from the CSV folder) and CPTY_CR01_1pct, using the same pandas steps. A builder can only run procedures listed in `stored_procs.yaml`. Check with `python -m xva_landing.parity ... --dataset sensitivities --dataset credit_spreads`, then set `source: sp` in those sections.
 
-**Changing the balance currency (p_ReportingCCY) after the switch.** Change it in the three balance entries of `stored_procs.yaml`, then reload every date you keep with `--from ... --to ... --reload`, fetch the whole desk history again in one call per procedure with `--as-of t-1 --history-from 2021-01-04`, and, once the answers look right, delete the replaced runs with `python -m xva_landing.schema --store <store> --purge-old-runs` (counts only) and then `--purge-old-runs --confirm`. Copy the store file first.
+**Changing the balance currency (p_ReportingCCY) after the switch.** Change it in the three balance entries of `stored_procs.yaml`, then reload every date you keep with `--from ... --to ... --reload`, fetch the desk history again with `python -m xva_landing.history_backfill --config landing\desk_csv.yaml --store <store> --from 2021-01-01 --to t-1` (a month per call, newest first, saved as it goes; rerun the same command after a restart and it carries on; `--status` shows what's left, `--max-minutes` stops in time, `--redo` refetches), and, once the answers look right, delete the replaced runs with `python -m xva_landing.schema --store <store> --purge-old-runs` (counts only) and then `--purge-old-runs --confirm`. Copy the store file first.
+
+### Revisions after the daily load
+
+Balances, sensitivities, P&L and CR01 can be revised after a day is loaded. `python -m xva_landing.refresh` keeps the store in step without pulling everything again. For each day in the window (t-1 first, then the latest month-end, then the `days` business days before t-1) it runs the total-only version of each check's procedures (`P_ShowTotalOnly`), which is quick, and compares the column totals with the ones saved last time (table `refresh_fingerprint`). Only the datasets behind a check whose totals moved by more than `tolerance` are pulled again in full. The day's other datasets are reread from the results already in `sp_output_folder` (source mode `saved`). The day is then landed as a new official run, the old run stays for audit, and the status notes say what moved. Variants are reloaded when one of their datasets was. The checks are in the `refresh:` section of `desk_csv.yaml`.
+
+```bat
+rem after the daily load: the first run saves each day's totals as its baseline
+python -m xva_landing.refresh --config landing\desk_csv.yaml --store <store>
+rem a revision email for a date: check it, or reload a check without comparing
+python -m xva_landing.refresh --config landing\desk_csv.yaml --store <store> --as-of 2026-11-30
+python -m xva_landing.refresh --config landing\desk_csv.yaml --store <store> --as-of 2026-11-30 --force pnl
+rem report only
+python -m xva_landing.refresh --config landing\desk_csv.yaml --store <store> --check-only
+```
+
+**Which counterparties changed.** Every reload of a loaded date (by the refresh, or by `load_desk_csv` with `--as-of` or `--reload`) compares the new run with the run it replaces, figure by figure: balances by counterparty, entity and measure; sensitivities by component, risk factor, bucket and measure; P&L by component and driver, plus actual and expected P&L; CR01 and spread levels. Figures that differ by more than the refresh `tolerance` are printed (largest first), saved in table `xva_revision` (date, both runs, dataset, counterparty, entity, item, old, new, change, changed/new/gone), written to `sp_output_folder\<date>\revisions_<run>.csv`, and summarised in the day's status notes, which the tools show. `xva_revision` keeps them after `--purge-old-runs`. To look later:
+
+```bat
+python -m xva_landing.revisions --store <store>                                   newest first
+python -m xva_landing.revisions --store <store> --as-of 2026-11-30 --counterparty CHT --csv cht.csv
+python -m xva_landing.revisions --store <store> --as-of 2026-11-30 --runs         runs kept for the date
+python -m xva_landing.revisions --store <store> --as-of 2026-11-30 --compare <old run> <new run>
+```
+
+Ratings, curve names and customer types (counterparty attributes) and variants aren't compared: those keep only the latest load.
+
+Totals can't see a revision that moves one counterparty up and another down by the same amount, or a change to spread levels, ratings or a variant only; `--force` covers those. `--source all=saved` on the daily load rereads saved results without calling MFL, e.g. after a change to the dictionary.
 
 ## Counterparty variants (XVATEST)
 
