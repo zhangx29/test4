@@ -288,3 +288,38 @@ def test_daily_cr01_builder_follows_the_script():
     assert out.loc["BBB", "MTH60"] == 0 and out.loc["BBB", "CPTY_CR01_1pct"] == 0   # curve C9 has no spreads
     assert out.loc["AAA", "CPTY_CR01_1pct"] == pytest.approx(sum((3 + 7 + 0.5) * 2 * 100 * 0.01 for _ in range(12)))
     assert list(out.columns)[-2:] == ["CPTY_TYPE", "CPTY_CR01_1pct"]
+
+
+def test_history_backfill_goes_month_by_month_and_resumes(setup, monkeypatch, capsys):
+    from xva_landing import history_backfill as hb
+
+    conf, folder, tmp, suffix = setup
+    st = tmp / f"s{suffix}"
+    base = ["--config", str(conf), "--store", str(st)]
+    assert ldc.main([*base, "--as-of", "2026-11-24", "--source", "pnl_explain=off", "--source", "variants=off"]) == 0
+    monkeypatch.setenv("XVA_STORE_PATH", str(st))
+    expected = tools.call("get_xva_history", {"start": "2026-10-01", "end": D2})
+    capsys.readouterr()
+
+    assert hb.periods(date(2026, 10, 15), D2) == [(date(2026, 11, 1), D2), (date(2026, 10, 15), date(2026, 10, 31))]
+    fake_sp.RATE = 1.4  # e.g. after switching the balances to CAD
+    # a time limit of 0 stops before the first period; nothing is saved
+    assert hb.main([*base, "--from", "2026-10-01", "--to", "2026-11-24", "--max-minutes", "0"]) == 0
+    assert "Stopped after 0 minutes" in capsys.readouterr().out
+    assert hb.main([*base, "--from", "2026-10-01", "--to", "2026-11-24"]) == 0
+    out = capsys.readouterr().out
+    assert "2 periods of 1 month(s), 0 done, 2 to fetch" in out and "2026-11-01 to 2026-11-24: 17 days" in out
+    assert "Done: 2 periods saved, 0 failed, 0 left." in out
+    got = tools.call("get_xva_history", {"start": "2026-10-01", "end": D2})
+    assert got.points[0].total == pytest.approx(expected.points[0].total * 1.4)
+    assert got.points[-1].total == pytest.approx(expected.points[-1].total * 1.4)
+    assert (tmp / "spo" / "20261031" / "history_backfill_20261001_20261031.csv").exists()
+
+    # running again fetches nothing; --redo fetches again; --status only reports
+    assert hb.main([*base, "--from", "2026-10-01", "--to", "2026-11-24"]) == 0
+    assert "2 done, 0 to fetch" in capsys.readouterr().out
+    assert hb.main([*base, "--from", "2026-09-01", "--to", "2026-11-24", "--status"]) == 0
+    assert "to fetch: 2026-09-01 to 2026-09-30" in capsys.readouterr().out
+    # the day's other data is untouched
+    assert tools.call("get_xva_summary", {"as_of": D2}).totals.total == pytest.approx(
+        expected.points[-1].total, rel=1e-9)

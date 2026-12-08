@@ -46,6 +46,15 @@ TABLES: dict[str, str] = {
     "driver VARCHAR, value DOUBLE, unit VARCHAR, legal_entity VARCHAR",
     "xva_variant_pnl_actual": "as_of DATE, run_id VARCHAR, counterparty_id VARCHAR, measure VARCHAR, "
     "actual_pl DOUBLE, expected_pl DOUBLE, unit VARCHAR, legal_entity VARCHAR",
+    # desk-history backfill from the stored procedures, one row per period fetched (so a restart resumes)
+    "history_backfill": "period_start DATE, period_end DATE, days INTEGER, seconds DOUBLE, source_file VARCHAR, "
+    "loaded_at TIMESTAMPTZ",
+    # revision refresh: per date, check and procedure, the totals last seen (so a later change is spotted)
+    "refresh_fingerprint": "as_of DATE, check_name VARCHAR, item VARCHAR, value DOUBLE, taken_at TIMESTAMPTZ",
+    # counterparty figures that changed when a day was reloaded (kept after the old run is purged)
+    "xva_revision": "as_of DATE, old_run VARCHAR, new_run VARCHAR, dataset VARCHAR, counterparty_id VARCHAR, "
+    "legal_entity VARCHAR, item VARCHAR, old_value DOUBLE, new_value DOUBLE, change DOUBLE, status VARCHAR, "
+    "found_at TIMESTAMPTZ",
     "landing_log": "loaded_at TIMESTAMPTZ, as_of DATE, source VARCHAR, run_id VARCHAR, dataset VARCHAR, "
     "file_name VARCHAR, file_sha256 VARCHAR, rows_loaded INTEGER, loaded_by VARCHAR, outcome VARCHAR",
 }

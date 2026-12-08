@@ -390,12 +390,14 @@ def read_history(res: DayResult, cfg: dict[str, Any], path: Path) -> None:
 
 
 DATASETS = ("values", "sensitivities", "credit_spreads", "ssa", "history", "pnl_explain", "variants")
-SOURCES = ("csv", "sp", "off")
+SOURCES = ("csv", "sp", "saved", "off")
 
 
 class Fetcher:
     """Finds each input as a file: from the CSV folder (source: csv), or by running the configured stored
-    procedure and saving its result as CSV first (source: sp). source: off skips the dataset."""
+    procedure and saving its result as CSV first (source: sp). source: saved reuses the result an earlier sp
+    run saved in sp_output_folder for that date (and runs the procedure only if there is none); the revision
+    refresh uses it for the datasets whose totals didn't change. source: off skips the dataset."""
 
     def __init__(self, cfg: dict[str, Any], folder: Path, overrides: dict[str, str] | None = None,
                  backend: Any = None, cpty_codes: list[str] | None = None,
@@ -477,6 +479,11 @@ class Fetcher:
         if entry.get("save_as") and self.file_prefix:
             save_as = self.file_prefix + save_as
         out = self.sp_folder(d) / save_as.replace("{yyyymmdd}", d.strftime("%Y%m%d"))
+        if mode == "saved":
+            if out.exists():
+                res.notes.append(f"{label}: reused the saved {out.name}")
+                return out
+            res.notes.append(f"{label}: no saved {out.name}; ran the procedure")
         section = self.cfg.get(dataset) or {}
         rename = entry.get("rename") or section.get("rename")
         if build:  # a builder combines several procedures in Python, as the desk's script does
@@ -877,7 +884,8 @@ def write_day(cfg: dict[str, Any], store: Path, res: DayResult) -> None:
                             "WHERE counterparty_id = ? AND (attributes_as_of IS NULL OR attributes_as_of <= ?)",
                             [*(attrs[c] for c in cols), res.as_of, cp, res.as_of],
                         )
-                con.execute("DELETE FROM xva_cpty_curve WHERE as_of = ?", [res.as_of])
+                # kept per run like the other facts, so a reload can be compared with the run it replaces
+                con.execute("DELETE FROM xva_cpty_curve WHERE as_of = ? AND run_id = ?", [res.as_of, res.run_id])
                 con.bulk_insert(
                     "xva_cpty_curve",
                     ["as_of", "run_id", "counterparty_id", "credit_curve", "tenor_months", "spread"],
@@ -946,7 +954,7 @@ def parse_sources(items: list[str] | None) -> dict[str, str]:
         name, _, mode = item.partition("=")
         name, mode = name.strip(), mode.strip().lower()
         if name not in (*DATASETS, "all") or mode not in SOURCES:
-            raise SetupError(f"--source expects DATASET=csv|sp|off with DATASET one of {', '.join(DATASETS)} or all; "
+            raise SetupError(f"--source expects DATASET=csv|sp|saved|off with DATASET one of {', '.join(DATASETS)} or all; "
                              f"got {item!r}")
         out[name] = mode
     return out
@@ -977,8 +985,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--values-only", action="store_true",
                    help="load values only (skip sensitivities, credit spreads and P&L, e.g. when those inputs are broken)")
     p.add_argument("--source", action="append", metavar="DATASET=MODE",
-                   help="override where a dataset comes from: csv, sp or off, e.g. --source pnl_explain=sp; "
-                        "all=csv switches every dataset (repeatable)")
+                   help="override where a dataset comes from: csv, sp, saved (the result already saved in "
+                        "sp_output_folder) or off, e.g. --source pnl_explain=sp; all=csv switches every dataset "
+                        "(repeatable)")
     when = p.add_mutually_exclusive_group(required=True)
     when.add_argument("--as-of", help="one business date: YYYY-MM-DD, or t-1, t-2 ... (business days)")
     when.add_argument("--from", dest="date_from", help="first date of a range (with --to)")
@@ -1024,7 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
         def when_(text: str) -> date:
             from .sp_runner import resolve_date
 
-            backend = fx.backend if cfg.get("stored_procs") and fx.source("values") == "sp" else None
+            backend = fx.backend if cfg.get("stored_procs") and fx.source("values") in ("sp", "saved") else None
             if backend is None and text.strip().lower().startswith("t"):
                 try:
                     backend = fx.backend
@@ -1094,6 +1103,18 @@ def main(argv: list[str] | None = None) -> int:
                       f"{len(res.pnl):,} P&L rows)")
                 for n in res.notes:
                     print(f"    note: {n}")
+                prev = done.get(d)
+                if prev and prev[1] and prev[0] != res.run_id:  # a reload: what changed by counterparty
+                    from .revisions import lines, record
+
+                    tol = float((cfg.get("refresh") or {}).get("tolerance", 0.01))
+                    diffs, path = record(store, d, prev[0], res.run_id, source, tol,
+                                         fx.sp_folder(d) if fx.source("values") != "csv" else None)
+                    cps = len({r["counterparty_id"] for r in diffs})
+                    print(f"    changed vs run {prev[0]}: {len(diffs):,} figures for {cps:,} counterparties"
+                          + (f", all in {path}" if path else ""))
+                    for line in lines(diffs):
+                        print(f"      {line}")
             else:
                 rejected += 1
                 print(f"{d} run {res.run_id}: REJECTED, nothing loaded")

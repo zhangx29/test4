@@ -164,3 +164,35 @@ variants:                 # counterparty variants: test calculations such as XVA
   params:                 # replaces these parameters on every variant call (only where the procedure has them)
     P_ExcludedCpty: [CMLEASE]   # XVATEST must not be excluded here; P_CPTY_CODE gets the variant codes
   file_prefix: VARIANTS_  # variant results are saved as VARIANTS_<usual file name> in sp_output_folder
+
+refresh:                  # python -m xva_landing.refresh: reload recent days whose totals were revised
+  days: 3                 # business days before t-1 to check (t-1 and the latest month-end are always checked)
+  month_end: true
+  tolerance: 0.01         # a total that moves by more than this counts as revised
+  checks:                 # each: total-only procedure calls (cheap), and the datasets to pull again if they move
+    balances:
+      reload: [values, ssa, history]
+      procedures:
+        - {name: cva_balance, params: {P_ShowTotalOnly: 'True'}}
+        - {name: fva_balance, params: {P_ShowTotalOnly: 'True'}}
+        - {name: xva_balance, params: {P_ShowTotalOnly: 'True'}}
+    sensitivities:
+      reload: [sensitivities]
+      procedures:
+        - {name: cva_sens, params: {P_ShowTotalOnly: 'True'}}
+        - {name: fva_sens, params: {P_ShowTotalOnly: 'True'}}
+        - {name: xva_sens, params: {P_ShowTotalOnly: 'True'}}
+    pnl:                  # CONFIRM the P&L procedure honours P_ShowTotalOnly (if not, it still works, just slower)
+      reload: [pnl_explain]
+      procedures:
+        - {name: cva_pnl, params: {P_ShowTotalOnly: true}}
+        - {name: fva_pnl, params: {P_ShowTotalOnly: true}}
+        - {name: xva_pnl, params: {P_ShowTotalOnly: true}}
+    credit_spreads:       # XVA_ALL01: the CR01 totals (spread levels and ratings aren't checked; use --force)
+      reload: [credit_spreads]
+      procedures:
+        - {name: fva01_cpty, params: {P_ShowTotalOnly: true}}
+        - {name: bank01, params: {P_ShowTotalOnly: true, p_IsCloseout: N}}
+        - {name: bank01, params: {P_ShowTotalOnly: true, p_IsCloseout: Y}}
+        - {name: cpty01, params: {P_ShowTotalOnly: true, p_IsCloseout: N}}
+        - {name: cpty01, params: {P_ShowTotalOnly: true, p_IsCloseout: Y}}

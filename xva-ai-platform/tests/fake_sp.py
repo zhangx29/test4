@@ -119,7 +119,22 @@ def _cr01(sp: str, d: date, params: dict):
         out.append(row)
     if kind in ("SP_GET_UsedCreditCurve", "SP_GET_Cpty_Spread_History"):
         return out if kind == "SP_GET_Cpty_Spread_History" else _select_codes(out, params)
-    return _select(out, params)
+    out = _select(out, params)
+    return _total(out) if params.get("P_ShowTotalOnly") is True else out
+
+
+def _total(rows: list[dict]) -> list[dict]:
+    """The P_ShowTotalOnly version: one row with every numeric column summed."""
+    if not rows:
+        return []
+    out = {"COB_DATE": rows[0].get("COB_DATE")}
+    for k in rows[0]:
+        if k in ID_COLUMNS:
+            continue
+        vals = [r.get(k) for r in rows]
+        if all(isinstance(v, (int, float)) or v is None for v in vals):
+            out[k] = sum(v for v in vals if v is not None)
+    return [out]
 
 
 def _select_codes(rows: list[dict], params: dict) -> list[dict]:
@@ -161,7 +176,7 @@ def run_sp(db: str, sp: str, params: dict):
             raise RuntimeError(f"ORA-20001: {params['P_XVAType']} P&L not ready")
         assert params["p_PERIODSTART"] == params["p_PERIODEND"] and isinstance(params["p_PERIODSTART"], date)
         rows = _select(pnl_rows(params["p_PERIODSTART"], params["P_XVAType"]), params)
-        return rows
+        return _total(rows) if params.get("P_ShowTotalOnly") is True else rows
     d = params.get("p_PERIODSTART")
     balance = {"APP_CVA_FVA2_REPORT.SP_GET_CptyCVA_FVA2_TS": ["CVA", "CVACO", "DVACO"],
                "APP_FVA2_REPORT.SP_GET_CptyFVA2_TS": ["FVA"],
@@ -170,7 +185,8 @@ def run_sp(db: str, sp: str, params: dict):
         cob = datetime(d.year, d.month, d.day)
         if params["P_ShowTotalOnly"] == "True":  # one desk-total row per date from start to end
             end = params["p_PERIODEND"]
-            name = next(p.name for p in VALUES_FOLDER.glob(f"XVA_CVA_CVACO_DVACO_FVA_2*_{end:%Y%m%d}.csv"))
+            files = sorted(p.name for p in VALUES_FOLDER.glob("XVA_CVA_CVACO_DVACO_FVA_2*_2*.csv"))
+            name = next((f for f in files if f.endswith(f"_{end:%Y%m%d}.csv")), files[-1])  # latest file has it all
             out = []
             for r in _file_rows(name):
                 m, day, y = r["COB_DATE"].split(" ")[0].split("/")

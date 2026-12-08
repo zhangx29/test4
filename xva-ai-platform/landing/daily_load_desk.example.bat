@@ -22,6 +22,10 @@ if "%~1"=="" (
 set RC=%ERRORLEVEL%
 if not "%RC%"=="0" echo One or more dates were rejected or the setup failed - read the messages above.
 
+rem Revisions: compare recent days' totals with the last check and reload only what moved (refresh: section)
+"%PYTHON%" -m xva_landing.refresh --config landing\desk_csv.yaml --store "%STORE%"
+if not "%ERRORLEVEL%"=="0" echo The revision check found a problem - read the messages above.
+
 set XVA_ENV=dev
 "%PYTHON%" -m xva_mcp.cli --store "%STORE%" status
 exit /b %RC%

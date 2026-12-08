@@ -233,8 +233,9 @@ def test_variants_only_find_and_csv_mode(setup, monkeypatch, capsys):
                 "--source", "variants=csv") == 0
     use(csv_store, monkeypatch)
     from_csv = tools.call("compare_counterparty_variants", {"counterparty_id": "100IN", "as_of": D2})
-    assert from_csv.model_dump(exclude={"provenance", "variant_run_ids"}) == \
-           from_sp.model_dump(exclude={"provenance", "variant_run_ids"})
+    # equal to 1e-6: the database may add the same numbers in a different order
+    assert _rounded(from_csv.model_dump(exclude={"provenance", "variant_run_ids"})) == \
+           _rounded(from_sp.model_dump(exclude={"provenance", "variant_run_ids"}))
 
 
 def test_mapping_is_checked(setup):

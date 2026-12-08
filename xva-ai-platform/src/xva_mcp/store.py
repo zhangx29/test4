@@ -88,7 +88,7 @@ def _store_path() -> str:
 
 
 _FACT = re.compile(
-    r"\bFROM\s+(xva_value|xva_sensitivity|xva_pnl_explain|xva_pnl_actual)\b(?:\s+(?:AS\s+)?(?!(?:WHERE|GROUP|ORDER|JOIN|LIMIT)\b)([a-z]\w*))?",
+    r"\bFROM\s+(xva_value|xva_sensitivity|xva_pnl_explain|xva_pnl_actual|xva_cpty_curve)\b(?:\s+(?:AS\s+)?(?!(?:WHERE|GROUP|ORDER|JOIN|LIMIT)\b)([a-z]\w*))?",
     re.IGNORECASE,
 )
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
