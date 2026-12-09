@@ -103,7 +103,7 @@ and append to `.github\copilot-instructions.md`:
 When the xva-data tools are not available, get every XVA figure by running `xva-cli` in the terminal. Never compute XVA yourself.
 - Run `xva-cli tools` for the commands and `xva-cli <command> -h` for options.
 - Start with `xva-cli status --as-of <date>`. If not all sources passed, say so before giving figures.
-- Use `xva-cli movers` and `xva-cli pnl` for changes; don't subtract numbers yourself.
+- Use `xva-cli movers`, `xva-cli pnl`, `xva-cli sens-movers` (sensitivity changes), `xva-cli driver-rank` (who drove a P&L driver) and `xva-cli spreads` (a counterparty's credit spread curve) for changes; don't subtract numbers yourself. `xva-cli sens --risk-factor OIL` limits sensitivities to one risk factor.
 - Quote the `Source:` line of each result.
 - If the output starts with `Refused:`, tell the user and stop; don't look for the data another way.
 ```
@@ -179,6 +179,17 @@ python -m xva_landing.load_desk_csv --config landing\desk_csv.yaml --store %USER
 
 `--from 2026-11-01 --to 2026-11-24` loads a range, `--reload` reloads dates already loaded, and `--values-only` loads a day whose sensitivity files are broken. `landing/daily_load_desk.example.bat` is the daily job. Everything that reads this store (command line, MCP server, REST API, the VS Code terminal) needs `XVA_DICTIONARY_PATH` set to `landing\desk_dictionary.yaml`. To try it without real data: `python sample_data\make_desk_files.py C:\temp\xva_csv_sample 2026-11-23 2026-11-24` writes fictional files in the same layout, then add `--folder C:\temp\xva_csv_sample`.
 
+**Risk changes, driver ranking and credit spreads (2026-12-08).** Three new tools and one new option, so Copilot can answer these without subtracting numbers itself:
+
+| Question | Tool | Command line |
+|---|---|---|
+| Oil delta by counterparty on a date | `get_xva_sensitivities` with `risk_factor` (e.g. OIL, USDCAD, USD) | `xva-cli sens --asset-class CO --measure delta_parallel --risk-factor OIL --group-by counterparty` |
+| Which counterparties drove the change in oil delta between two dates | `get_sensitivity_movers` | `xva-cli sens-movers --start 2026-12-04 --end 2026-12-07 --asset-class CO --measure delta_parallel --risk-factor OIL` |
+| Which counterparties contributed most to one P&L driver or driver group | `get_pnl_driver_ranking` | `xva-cli driver-rank --start 2026-12-04 --end 2026-12-07 --driver OIL_COMMODITIES` |
+| A counterparty's credit spread curve on two dates, with the change per tenor | `get_counterparty_credit_spreads` | `xva-cli spreads --counterparty-id OPENTEXT --start 2026-12-04 --end 2026-12-07` |
+
+Executives get the sensitivity changes by risk factor or legal entity and the driver ranking by entity or book; counterparty level and the spread curves are for the desk and admins. The spread unit is `credit_spread_unit` in the dictionary (default bp; CONFIRM against the MTH columns). The credit curve comes with the number of counterparties using it: above 1 it is shared (e.g. a rating curve), so its moves aren't specific to the counterparty.
+
 New in the tools: an `entity` level (legal entity) for summaries, movers and P&L; `component` on `get_xva_sensitivities` (XVA, CVA or FVA); and `get_xva_history` for desk totals over time (`xva-cli history`). Totals add only the components marked `in_total` in the dictionary.
 
 ## Stored procedures or CSV files: choosing the source
@@ -214,7 +225,7 @@ To add another procedure later: add an entry in `stored_procs.yaml`, look at its
 
 ### Switching the CSV inputs to procedures (Daily Balances.py)
 
-`values`, `ssa` and `history` now carry the procedures that `Daily Balances.py` uses to write their CSV files: `cva_balance`, `fva_balance` and `xva_balance` in `stored_procs.yaml`. A `procedure:` list merges several results the way the script does: a left join on the first one, on `merge_on`, keeping each procedure's `columns`, with `fill_blank: 0` where the script uses `fillna(0)`. An item's `params` replaces registry values for that use, e.g. `P_ShowTotalOnly: 'True'` for the desk totals and the SSA list as `P_CPTY_CODE`. They stay on `source: csv` until the parity check passes:
+`values`, `ssa` and `history` now carry the procedures that `Daily Balances.py` uses to write their CSV files: `cva_balance`, `fva_balance` and `xva_balance` in `stored_procs.yaml`. A `procedure:` list merges several results the way the script does: a join on `merge_on`, keeping each procedure's `columns`, with `fill_blank: 0` where the script uses `fillna(0)`. `merge_how: outer` (set for `values` and `ssa`) keeps every counterparty any of the procedures returns; `merge_how: left` copies the script, which joins onto the CVA result and so drops counterparties that only the FVA or XVA procedure returns (DAVDF and JOHNL on 2026-12-07) and gives CVA-only ones FVA 0. With `outer`, the parity check against the script's CSVs reports those extra counterparties; that difference is expected. An item's `params` replaces registry values for that use, e.g. `P_ShowTotalOnly: 'True'` for the desk totals and the SSA list as `P_CPTY_CODE`. They stay on `source: csv` until the parity check passes:
 
 ```bat
 rem runs each procedure and compares it with the CSV already in the folder; loads nothing
