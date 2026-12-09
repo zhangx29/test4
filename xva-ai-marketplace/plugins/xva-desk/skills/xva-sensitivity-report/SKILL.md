@@ -11,6 +11,8 @@ argument-hint: Optional asset class (IR, FX, EQ, CO, CR) and date
    - IR: `delta` grouped by `bucket`; `vega` grouped by `bucket`.
    - FX, EQ, CO: `delta` grouped by `risk_factor`.
    - CR: `cs01` grouped by `counterparty` (top 10) and by `bucket`.
+   - One risk factor only (e.g. "oil delta", "USDCAD delta by counterparty"): pass `risk_factor` (e.g. `OIL`) with `group_by` `counterparty`. If the tool says the risk factor isn't stored, it lists the ones that are: pick the matching name or ask.
+   - A change between two dates ("what drove the change in oil delta from 12-04 to 12-07"): call `get_sensitivity_movers` with `start`, `end`, the asset class, `risk_factor` if one was named, and `group_by` `counterparty` (or `risk_factor`, `bucket`). It returns the change per row and the totals; never subtract two reports yourself.
 3. Present one table per asset class: rows sorted by absolute value, total at the bottom, unit from `provenance.unit` in the header.
 4. Close with two or three sentences naming the largest exposures in plain words, for example "a 1bp widening in Atlas Shipping's 5Y spread costs about 30k".
 
