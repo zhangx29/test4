@@ -263,10 +263,14 @@ def to_table(result: Any) -> tuple[list[str], list[list[str]]]:
 
 
 def merge_tables(parts: list[tuple[list[str], list[list[str]]]], on: list[str],
-                 fill: str | None = None) -> tuple[list[str], list[list[str]]]:
-    """Left-join tables on key columns, like pandas df1.merge(df2, how="left", on=keys): every row of the first
-    table, with the other tables' columns where the keys match. fill replaces blank non-key cells, in each
-    table before the join and in the result (fillna(fill) in the notebook)."""
+                 fill: str | None = None, how: str = "left") -> tuple[list[str], list[list[str]]]:
+    """Join tables on key columns. how="left" works like pandas df1.merge(df2, how="left", on=keys): every row of
+    the first table, with the other tables' columns where the keys match (rows only in a later table are dropped).
+    how="outer" keeps those rows too, with blanks for the columns of the tables they're missing from. fill replaces
+    blank non-key cells, in each table before the join and in the result (fillna(fill) in the notebook)."""
+    if how not in ("left", "outer"):
+        raise ProcedureError(f"merge: how must be left or outer, not {how!r}")
+
     def filled(header: list[str], rows: list[list[str]]) -> list[list[str]]:
         if fill is None:
             return rows
@@ -293,10 +297,22 @@ def merge_tables(parts: list[tuple[list[str], list[list[str]]]], on: list[str],
             if key in lookup:
                 raise ProcedureError(f"merge: key {key} appears twice in one procedure's result")
             lookup[key] = r
-        out_header += [h2[i] for i in extra]
+        seen = set()
         for r in out:
-            match = lookup.get(tuple(_key(r[i]) for i in key_idx))
+            key = tuple(_key(r[i]) for i in key_idx)
+            seen.add(key)
+            match = lookup.get(key)
             r += [match[i] if match else "" for i in extra]
+        if how == "outer":
+            width = len(out_header)
+            for key, r in lookup.items():
+                if key in seen:
+                    continue
+                row = [""] * width
+                for j, i in zip(key_idx, k2):
+                    row[j] = r[i]
+                out.append(row + [r[i] for i in extra])
+        out_header += [h2[i] for i in extra]
     return out_header, filled(out_header, out)
 
 

@@ -1,4 +1,4 @@
-"""Command line for the eight XVA tools: for people, scripts, and Copilot agent mode running it in the terminal
+"""Command line for the XVA tools: for people, scripts, and Copilot agent mode running it in the terminal
 when MCP servers aren't allowed.
 
 Two ways to run:
@@ -37,6 +37,9 @@ COMMANDS: dict[str, str] = {
     "movers": "get_xva_movers",
     "timeseries": "get_counterparty_xva_timeseries",
     "sens": "get_xva_sensitivities",
+    "sens-movers": "get_sensitivity_movers",
+    "driver-rank": "get_pnl_driver_ranking",
+    "spreads": "get_counterparty_credit_spreads",
     "history": "get_xva_history",
     "pnl": "get_pnl_attribution",
     "search": "search_counterparties",

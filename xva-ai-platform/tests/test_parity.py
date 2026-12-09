@@ -135,6 +135,42 @@ def test_merge_tables_is_a_left_join():
         merge_tables([cva, (["J", "F"], [])], ["K"])
 
 
+def test_merge_tables_outer_keeps_rows_of_every_table():
+    cva = (["K", "CVA"], [["A", "1"], ["B", ""]])
+    fva = (["K", "FVA"], [["a", "5"], ["C", "9"]])
+    xva = (["K", "XVA"], [["A", "6"], ["D", "2"]])
+    assert merge_tables([cva, fva, xva], ["K"], "0", "outer") == (
+        ["K", "CVA", "FVA", "XVA"],
+        [["A", "1", "5", "6"], ["B", "0", "0", "0"], ["C", "0", "9", "0"], ["D", "0", "0", "2"]])
+    with pytest.raises(ProcedureError, match="left or outer"):
+        merge_tables([cva, fva], ["K"], None, "inner")
+
+
+def test_balances_keep_counterparties_only_the_fva_procedure_returns(setup, monkeypatch, capsys):
+    """DAVDF has FVA but no CVA row: the left join of Daily Balances.py drops it; merge_how outer keeps it."""
+    conf, folder, tmp, _ = setup
+    cfg = yaml.safe_load(conf.read_text(encoding="utf-8"))
+    cfg["values"]["source"] = "sp"
+    conf.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(fake_sp, "ONLY_IN", {"FVA": [("BMO", "DAVDF", -7847.0)], "XVA": [("BMO", "DAVDF", -7847.0)]})
+    store_path = tmp / "outer.duckdb" if db.duckdb_available() else tmp / "outer.sqlite"
+
+    def fva(code):
+        with db.connect(store_path, read_only=True) as con:
+            return con.execute("SELECT SUM(v.value) FROM xva_value v JOIN data_status s ON s.as_of = v.as_of "
+                               "AND s.run_id = v.run_id WHERE v.as_of = ? AND v.measure = 'FVA' "
+                               "AND v.counterparty_id = ?", [D2, code]).fetchone()[0]
+
+    assert ldc.main(["--config", str(conf), "--store", str(store_path), "--as-of", "2026-11-24",
+                     "--source", "variants=off"]) == 0
+    assert fva("DAVDF") == pytest.approx(-7847.0)
+    cfg["values"]["merge_how"] = "left"  # as the script: the FVA-only counterparty is dropped
+    conf.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    assert ldc.main(["--config", str(conf), "--store", str(store_path), "--as-of", "2026-11-24", "--reload",
+                     "--source", "variants=off"]) == 0
+    assert fva("DAVDF") is None
+
+
 def test_a_column_the_procedure_does_not_return_is_reported(setup, capsys):
     conf, folder, tmp, _ = setup
     cfg = yaml.safe_load(conf.read_text(encoding="utf-8"))

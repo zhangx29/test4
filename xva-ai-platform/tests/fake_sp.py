@@ -16,6 +16,8 @@ LAYOUT = "wide"                     # "long" answers one row per driver instead,
 VARIANTS = {"XVATEST-100IN": ("100IN", 1.25), "XVATEST-100IN2": ("100IN", 0.8), "XVATEST-102BK": ("102BK", 1.1)}
 ID_COLUMNS = {"COB_DATE", "INTERNAL_ENTITY", "CPTY_CODE"}
 RATE = 1.0  # tests set this to mimic a different p_ReportingCCY for the balance procedures
+# rows only one balance procedure returns, e.g. {"FVA": [("BMO", "DAVDF", -7847.0)]} (component -> entity, code, value)
+ONLY_IN: dict = {}
 
 
 def _select(rows: list[dict], params: dict) -> list[dict]:
@@ -196,8 +198,12 @@ def run_sp(db: str, sp: str, params: dict):
                                 **{c: float(r[c]) * RATE for c in balance}, "ROW_TYPE": "TOTAL"})
             return out
         rows = _select(_with_variants(_file_rows(f"XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{d:%Y%m%d}.csv")), params)
-        return [{"COB_DATE": cob, "INTERNAL_ENTITY": r["INTERNAL_ENTITY"], "CPTY_CODE": r["CPTY_CODE"],
-                 "CPTY_NAME": f"Name of {r['CPTY_CODE']}", **{c: float(r[c]) * RATE for c in balance}} for r in rows]
+        out = [{"COB_DATE": cob, "INTERNAL_ENTITY": r["INTERNAL_ENTITY"], "CPTY_CODE": r["CPTY_CODE"],
+                "CPTY_NAME": f"Name of {r['CPTY_CODE']}", **{c: float(r[c]) * RATE for c in balance}} for r in rows]
+        for ent, code, v in ONLY_IN.get(balance[0], []):
+            out.append({"COB_DATE": cob, "INTERNAL_ENTITY": ent, "CPTY_CODE": code, "CPTY_NAME": f"Name of {code}",
+                        balance[0]: v})
+        return out
     if sp == "APP_SENS_FVA2_REPORT.SP_GET_CptyGreekTimeSeries":  # XVA Risks.py: sensitivities or their totals
         name = f"{params['P_XVAType']}_Sens{'_Cons' if params['P_ShowTotalOnly'] == 'True' else ''}_{d:%Y%m%d}.csv"
         rows = _file_rows(name)

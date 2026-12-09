@@ -13,10 +13,13 @@ from pydantic import BaseModel
 from .models import (
     CounterpartySearch,
     CounterpartyTimeseries,
+    CreditSpreadCurve,
     DataStatus,
     DefinitionResult,
     PnlAttribution,
+    PnlDriverRanking,
     Provenance,
+    SensitivityMovers,
     SensitivityReport,
     VariantComparison,
     XvaHistory,
@@ -127,7 +130,7 @@ def _history(r: XvaHistory) -> str:
 
 def _sens(r: SensitivityReport) -> str:
     rows = [(x.label, num(x.value)) for x in r.rows]
-    scope = f" for {r.counterparty_id}" if r.counterparty_id else ""
+    scope = (f" {r.risk_factor}" if r.risk_factor else "") + (f" for {r.counterparty_id}" if r.counterparty_id else "")
     note = " (top rows only)" if r.truncated else ""
     return "\n".join(
         [
@@ -222,6 +225,45 @@ def _variants(r: VariantComparison) -> str:
     return "\n".join(lines)
 
 
+def _sens_movers(r: SensitivityMovers) -> str:
+    rows = [(x.label, num(x.value_start), num(x.value_end), num(x.change)) for x in r.rows]
+    scope = (f" {r.risk_factor}" if r.risk_factor else "") + (f" for {r.counterparty_id}" if r.counterparty_id else "")
+    note = " (largest first, top rows only)" if r.truncated else " (largest first)"
+    return "\n".join(
+        [
+            f"Change in {r.component} {r.asset_class}{scope} {r.measure} by {r.group_by}, {r.start} to {r.end}{note}",
+            table([r.group_by.replace("_", " ").title(), str(r.start), str(r.end), "Change"], rows, 1),
+            f"Total (all groups): {num(r.total_start)} -> {num(r.total_end)}, change {num(r.total_change)}",
+        ]
+    )
+
+
+def _driver_rank(r: PnlDriverRanking) -> str:
+    what = r.driver or f"driver group {r.driver_group}"
+    note = " (largest first, top rows only)" if r.truncated else " (largest first)"
+    lines = [f"{r.component or 'XVA'} P&L from {what} by {r.level}, after {r.start} to {r.end}{note}"]
+    if r.driver_group:
+        lines.append(f"Drivers included: {', '.join(r.drivers_included)}")
+    lines += [table([r.level.title(), "P&L"], [(x.label, money(x.value)) for x in r.rows], 1),
+              f"Total (all groups): {money(r.total)}"]
+    return "\n".join(lines)
+
+
+def _spreads(r: CreditSpreadCurve) -> str:
+    curve = r.credit_curve_end or "n/a"
+    if r.credit_curve_start and r.credit_curve_start != r.credit_curve_end:
+        curve = f"{r.credit_curve_start} on {r.start}, {r.credit_curve_end} on {r.end}"
+    shared = (f" (shared by {r.counterparties_on_curve} counterparties)" if r.counterparties_on_curve > 1 else "")
+    rows = [(f"{t.tenor_months}m", num(t.spread_start), num(t.spread_end), num(t.change)) for t in r.tenors]
+    return "\n".join(
+        [
+            f"Credit spread curve for {r.name} ({r.counterparty_id}), rating {r.rating or 'n/a'}",
+            f"Credit curve: {curve}{shared}",
+            table(["Tenor", str(r.start), str(r.end), "Change"], rows, 1),
+        ]
+    )
+
+
 _RENDERERS = {
     DataStatus: _status,
     XvaSummary: _summary,
@@ -229,6 +271,9 @@ _RENDERERS = {
     CounterpartyTimeseries: _timeseries,
     XvaHistory: _history,
     SensitivityReport: _sens,
+    SensitivityMovers: _sens_movers,
+    PnlDriverRanking: _driver_rank,
+    CreditSpreadCurve: _spreads,
     PnlAttribution: _pnl,
     CounterpartySearch: _search,
     DefinitionResult: _definition,

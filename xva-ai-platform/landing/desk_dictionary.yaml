@@ -4,6 +4,7 @@
 # ITEMS MARKED "CONFIRM" are inferred from the sample files and must be confirmed by the desk.
 
 reporting_currency: CAD
+credit_spread_unit: bp   # CONFIRM: unit of the MTH6..MTH600 spread columns in XVA_ALL01
 sign_convention: "Values are adjustments to derivative fair value: negative = cost to the bank."
 
 # Components in XVA_CVA_CVACO_DVACO_FVA_by_Cpty_yyyymmdd.csv. in_total: true = adds into total XVA.

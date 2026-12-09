@@ -30,11 +30,13 @@ unmapped_columns: fail    # fail | ignore: what to do with a sensitivity column 
 values:                   # required every day
   source: csv             # sp = the three balance procedures below, merged as Daily Balances.py does
   pattern: XVA_CVA_CVACO_DVACO_FVA_by_Cpty_{yyyymmdd}.csv
-  procedure:              # left join on the first, blanks -> 0 (fillna(0)), same columns as the CSV
+  procedure:              # joined on merge_on, blanks -> 0 (fillna(0)), same columns as the CSV
     - {name: cva_balance, columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, CVA, CVACO, DVACO]}
     - {name: fva_balance, columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, FVA]}
     - {name: xva_balance, columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, XVA]}
   merge_on: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE]
+  merge_how: outer        # keep counterparties any procedure returns (Daily Balances.py's left join drops
+                          # FVA-only and XVA-only ones, e.g. DAVDF and JOHNL on 2026-12-07); left = as the script
   fill_blank: 0
   id_columns: {as_of: COB_DATE, legal_entity: INTERNAL_ENTITY, counterparty_id: CPTY_CODE}
   components: [CVA, CVACO, DVACO, FVA]   # file columns, one per component
@@ -115,6 +117,7 @@ ssa:                      # optional; tags the counterparties listed here with s
     - {name: xva_balance, params: {P_CPTY_CODE: 'WORLD,EIB,EBRD,IDASS,INAMDE,AFRICABND,ASIADB,PRSASK'},
        columns: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE, XVA]}
   merge_on: [COB_DATE, INTERNAL_ENTITY, CPTY_CODE]   # no fill, as in the script
+  merge_how: outer        # every SSA counterparty any procedure returns (left = as the script)
 
 history:                  # optional; desk totals for every date from the start date to the file date
   source: csv             # sp = the day's desk totals (P_ShowTotalOnly 'True'); earlier days stay in the store

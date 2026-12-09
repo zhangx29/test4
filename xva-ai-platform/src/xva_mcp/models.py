@@ -104,9 +104,78 @@ class SensitivityReport(BaseModel):
     component: str = Field(description="Which XVA component the sensitivity is of, e.g. XVA, CVA or FVA")
     group_by: Literal["counterparty", "entity", "risk_factor", "bucket"]
     counterparty_id: str | None
+    risk_factor: str | None = Field(default=None, description="Risk factor the rows are limited to, e.g. OIL")
     rows: list[SensRow]
     total: float
     truncated: bool
+    provenance: Provenance
+
+
+class SensMoverRow(BaseModel):
+    key: str
+    label: str
+    value_start: float
+    value_end: float
+    change: float = Field(description="value_end - value_start, worked out by the tool")
+
+
+class SensitivityMovers(BaseModel):
+    start: date
+    end: date
+    asset_class: AssetClass
+    measure: SensMeasure
+    component: str = Field(description="Which XVA component the sensitivity is of, e.g. XVA, CVA or FVA")
+    group_by: Literal["counterparty", "entity", "risk_factor", "bucket"]
+    risk_factor: str | None = Field(description="Risk factor the rows are limited to, e.g. OIL; None = all")
+    counterparty_id: str | None
+    rows: list[SensMoverRow] = Field(description="Sorted by absolute change, largest first")
+    total_start: float = Field(description="Sum over all groups on start, not only the rows returned")
+    total_end: float = Field(description="Sum over all groups on end, not only the rows returned")
+    total_change: float
+    truncated: bool
+    provenance: Provenance
+
+
+class DriverRankRow(BaseModel):
+    key: str
+    label: str
+    value: float = Field(description="P&L from the driver (or driver group) over the period")
+
+
+class PnlDriverRanking(BaseModel):
+    start: date = Field(description="Base date (exclusive)")
+    end: date = Field(description="End date (inclusive)")
+    component: str | None = Field(description="XVA (total), CVA or FVA")
+    driver: str | None = Field(description="The P&L driver ranked, e.g. OIL_COMMODITIES")
+    driver_group: str | None = Field(description="Or the driver group ranked, e.g. Commodities")
+    drivers_included: list[str] = Field(description="The driver names summed")
+    level: Literal["desk", "entity", "book", "counterparty"]
+    rows: list[DriverRankRow] = Field(description="Sorted by absolute P&L, largest first")
+    total: float = Field(description="Sum over all groups, not only the rows returned")
+    truncated: bool
+    provenance: Provenance
+
+
+class SpreadTenorRow(BaseModel):
+    tenor_months: int
+    spread_start: float | None
+    spread_end: float | None
+    change: float | None = Field(description="spread_end - spread_start, worked out by the tool")
+
+
+class CreditSpreadCurve(BaseModel):
+    counterparty_id: str
+    name: str
+    rating: str | None
+    start: date
+    end: date
+    credit_curve_start: str | None = Field(description="Credit curve used for the counterparty on start")
+    credit_curve_end: str | None = Field(description="Credit curve used for the counterparty on end")
+    counterparties_on_curve: int = Field(
+        description="How many counterparties use the same credit curve on end; above 1 the curve is shared "
+        "(e.g. a rating curve), so its moves are not specific to this counterparty"
+    )
+    tenors: list[SpreadTenorRow]
     provenance: Provenance
 
 

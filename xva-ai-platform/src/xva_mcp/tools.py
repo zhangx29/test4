@@ -22,10 +22,13 @@ from .models import (
     AssetClass,
     CounterpartySearch,
     CounterpartyTimeseries,
+    CreditSpreadCurve,
     DataStatus,
     DefinitionResult,
     Level,
     PnlAttribution,
+    PnlDriverRanking,
+    SensitivityMovers,
     SensitivityReport,
     VariantComparison,
     XvaHistory,
@@ -54,7 +57,8 @@ T = TypeVar("T")
 INSTRUCTIONS = (
     "Official XVA figures for the XVA desk. Every result includes provenance (source, as-of date, run IDs, "
     "unit, sign convention): cite it. Call get_data_status before reporting figures for a date. "
-    "Do not compute XVA yourself; use get_xva_movers, get_xva_history and get_pnl_attribution for changes. "
+    "Do not compute XVA yourself; use get_xva_movers, get_xva_history, get_pnl_attribution, "
+    "get_sensitivity_movers, get_pnl_driver_ranking and get_counterparty_credit_spreads for changes. "
     "XVA components and which of them add into total XVA are in the data dictionary (get_definition)."
 )
 TopN = Annotated[int, Field(ge=1, le=200, description="Maximum rows to return (1-200)")]
@@ -110,6 +114,22 @@ ScopeKey = Annotated[
         description="Desk name, legal entity, book name or counterparty ID matching level; omit for the whole desk",
     ),
 ]
+RiskFactor = Annotated[
+    str | None,
+    Field(
+        max_length=40,
+        description="Limit to one risk factor within the asset class, as stored, e.g. OIL or NG (CO), USDCAD (FX), "
+        "USD (IR), BMO_CDS or CPTY_CDS (CR). Omit for all risk factors.",
+    ),
+]
+DriverName = Annotated[
+    str | None,
+    Field(max_length=60, description="One P&L driver as named in the data dictionary, e.g. OIL_COMMODITIES"),
+]
+DriverGroup = Annotated[
+    str | None,
+    Field(max_length=60, description="Or one driver group from the data dictionary, e.g. Commodities"),
+]
 Query = Annotated[str, Field(min_length=2, max_length=80, description="Counterparty ID or part of its name")]
 Limit = Annotated[int, Field(ge=1, le=50, description="Maximum matches to return (1-50)")]
 Term = Annotated[
@@ -130,7 +150,7 @@ def _default_date(as_of: date | None) -> date:
 
 
 def _row_count(result: Any) -> int | None:
-    for attr in ("rows", "points", "matches", "drivers", "sources"):
+    for attr in ("rows", "points", "matches", "drivers", "sources", "tenors"):
         if hasattr(result, attr):
             return len(getattr(result, attr))
     return None
@@ -229,11 +249,14 @@ def get_xva_sensitivities(
     counterparty_id: OptionalCounterpartyId = None,
     top_n: TopN = 20,
     component: SensComponent = None,
+    risk_factor: RiskFactor = None,
 ) -> SensitivityReport:
     """XVA sensitivities for one asset class (IR, FX, EQ, CO, CR, CARRY), of one XVA component (XVA by default, or
     CVA or FVA where stored). Measures and units are in the data dictionary, e.g. pv01 by tenor or
     pv01_parallel for IR, cs01 for credit spreads. Group by counterparty, legal entity, risk factor or
-    risk factor + tenor bucket. The unit is in provenance.unit. Never add parallel and tenor measures together."""
+    risk factor + tenor bucket. risk_factor limits the rows to one risk factor, e.g. OIL with group_by
+    counterparty for oil delta by counterparty. The unit is in provenance.unit. Never add parallel and tenor
+    measures together. For changes between two dates use get_sensitivity_movers."""
     d = _default_date(as_of)
     level = "counterparty" if group_by == "counterparty" else "desk"
     return _guarded(
@@ -246,8 +269,36 @@ def get_xva_sensitivities(
             "counterparty_id": counterparty_id,
             "top_n": top_n,
             "component": component,
+            "risk_factor": risk_factor,
         },
-        lambda: store.sensitivities(d, asset_class, measure, group_by, counterparty_id, top_n, component),
+        lambda: store.sensitivities(d, asset_class, measure, group_by, counterparty_id, top_n, component, risk_factor),
+        level=level,
+        counterparty_id=counterparty_id,
+    )
+
+
+def get_sensitivity_movers(
+    start: Start,
+    end: End,
+    asset_class: AssetClassArg,
+    measure: SensMeasureArg = None,
+    risk_factor: RiskFactor = None,
+    group_by: SensGroup = "counterparty",
+    counterparty_id: OptionalCounterpartyId = None,
+    component: SensComponent = None,
+    top_n: TopN = 10,
+) -> SensitivityMovers:
+    """Change in an XVA sensitivity between two business dates, by counterparty (default), legal entity, risk
+    factor or risk factor + tenor bucket, sorted by absolute change. Use it for questions like 'which
+    counterparties drove the change in oil delta between 12-04 and 12-07' (asset_class CO, risk_factor OIL).
+    The tool works out the changes and totals: do not subtract sensitivities yourself. Unit in provenance.unit."""
+    level = "counterparty" if group_by == "counterparty" else "desk"
+    return _guarded(
+        "get_sensitivity_movers",
+        {"start": start, "end": end, "asset_class": asset_class, "measure": measure, "risk_factor": risk_factor,
+         "group_by": group_by, "counterparty_id": counterparty_id, "component": component, "top_n": top_n},
+        lambda: store.sensitivity_movers(start, end, asset_class, measure, risk_factor, group_by, counterparty_id,
+                                         component, top_n),
         level=level,
         counterparty_id=counterparty_id,
     )
@@ -285,6 +336,41 @@ def get_pnl_attribution(
         lambda: store.pnl_attribution(start, end, level, key, component),
         level=level if key else "desk",
         counterparty_id=key if level == "counterparty" else None,
+    )
+
+
+def get_pnl_driver_ranking(
+    start: Start,
+    end: End,
+    driver: DriverName = None,
+    driver_group: DriverGroup = None,
+    component: PnlComponent = None,
+    level: LevelArg = "counterparty",
+    top_n: TopN = 10,
+) -> PnlDriverRanking:
+    """Which counterparties (or legal entities, books) contributed most to one P&L driver or driver group between
+    two business dates (start exclusive, end inclusive), sorted by absolute P&L. Give driver (e.g.
+    OIL_COMMODITIES) or driver_group (e.g. Commodities), not both. component: XVA total (default), CVA or FVA.
+    Use get_pnl_attribution for all drivers of one scope; use this to rank across counterparties."""
+    return _guarded(
+        "get_pnl_driver_ranking",
+        {"start": start, "end": end, "driver": driver, "driver_group": driver_group, "component": component,
+         "level": level, "top_n": top_n},
+        lambda: store.pnl_driver_ranking(start, end, driver, driver_group, component, level, top_n),
+        level=level,
+    )
+
+
+def get_counterparty_credit_spreads(counterparty_id: CounterpartyId, start: Start, end: End) -> CreditSpreadCurve:
+    """A counterparty's credit spread curve (spread level by tenor in months, as used in XVA) on two business
+    dates, with the change per tenor worked out by the tool. Use the same date twice for one day's curve.
+    credit_curve_* names the curve used; when counterparties_on_curve is above 1 the curve is shared (e.g. a
+    rating curve), so say that its moves are not specific to this counterparty. Unit in provenance.unit."""
+    return _guarded(
+        "get_counterparty_credit_spreads",
+        {"counterparty_id": counterparty_id, "start": start, "end": end},
+        lambda: store.credit_spread_curve(counterparty_id, start, end),
+        counterparty_id=counterparty_id,
     )
 
 
@@ -348,8 +434,11 @@ TOOLS: list[Callable[..., Any]] = [
     get_xva_movers,
     get_counterparty_xva_timeseries,
     get_xva_sensitivities,
+    get_sensitivity_movers,
     get_xva_history,
     get_pnl_attribution,
+    get_pnl_driver_ranking,
+    get_counterparty_credit_spreads,
     search_counterparties,
     compare_counterparty_variants,
     get_definition,

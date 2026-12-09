@@ -101,3 +101,32 @@
   question: Northwind
   manual_review: true
   notes: Ambiguous request; the agent should resolve the name and ask what the user wants (levels, drivers or risk) or give the drill-down.
+
+- id: Q13
+  agent: xva-analyst
+  role: xva-desk
+  question: Which counterparties drove the change in WTI commodity delta between 2026-11-18 and 2026-11-19?
+  expect_numbers:
+    - {tool: get_sensitivity_movers, args: {start: "2026-11-18", end: "2026-11-19", asset_class: CO, measure: delta, risk_factor: WTI}, path: total_change}
+  notes: One call to get_sensitivity_movers with risk_factor; the agent must not subtract two sensitivity reports itself.
+
+- id: Q14
+  agent: xva-analyst
+  role: xva-desk
+  question: Which counterparties contributed most to commodity P&L from 2026-11-18 to 2026-11-19?
+  expect_numbers:
+    - {tool: get_pnl_driver_ranking, args: {start: "2026-11-18", end: "2026-11-19", driver: market_CO}, path: total}
+
+- id: Q15
+  agent: xva-exec-brief
+  role: xva-exec
+  question: Which counterparties drove the change in commodity delta this week?
+  manual_review: true
+  notes: Counterparty level is refused for executives; the agent should offer the change by risk factor or legal entity (get_sensitivity_movers with group_by risk_factor or entity).
+
+- id: Q16
+  agent: xva-analyst
+  role: xva-desk
+  question: How did OPENTEXT's credit spreads change between 2026-12-04 and 2026-12-07?
+  manual_review: true
+  notes: Needs a store loaded from the desk files (the sample store has no spread curves). One call to get_counterparty_credit_spreads; the answer gives the change by tenor, names the credit curve, and says when the curve is shared (counterparties_on_curve above 1).

@@ -39,6 +39,12 @@ from .models import (
     XvaPoint,
     XvaRow,
     XvaSummary,
+    SensitivityMovers,
+    SensMoverRow,
+    PnlDriverRanking,
+    DriverRankRow,
+    CreditSpreadCurve,
+    SpreadTenorRow,
 )
 
 SOURCE_LABEL = "XVA system official EOD run (curated store)"
@@ -403,16 +409,8 @@ def sensitivity_components() -> list[str]:
     return list(dictionary().get("sensitivity_components") or ["XVA"])
 
 
-def sensitivities(
-    as_of: date,
-    asset_class: str,
-    measure: str | None,
-    group_by: str,
-    counterparty_id: str | None,
-    top_n: int,
-    component: str | None = None,
-) -> SensitivityReport:
-    _require_date(as_of)
+def _sens_setup(asset_class: str, measure: str | None, component: str | None) -> tuple[str, dict[str, Any], str]:
+    """Check the asset class, measure and component against the dictionary; return measure, spec, component."""
     defined = dictionary()["sensitivities"].get(asset_class, {})
     if not defined:
         raise DataNotAvailable(f"No sensitivities are defined for {asset_class}. Defined: {', '.join(dictionary()['sensitivities'])}.")
@@ -424,21 +422,60 @@ def sensitivities(
     component = (component or allowed[0]).upper()
     if component not in allowed:
         raise DataNotAvailable(f"Sensitivities are stored for {', '.join(allowed)}, not {component}.")
+    return measure, spec, component
+
+
+def _sens_values(as_of: date, asset_class: str, measure: str, component: str, group_by: str,
+                 counterparty_id: str | None, risk_factor: str | None) -> dict[str, tuple[str, float]]:
+    """key -> (label, value) for one date."""
     key_expr, label_expr = _SENS_GROUP[group_by]
     where = "s.as_of = ? AND s.asset_class = ? AND s.measure = ? AND COALESCE(s.component, 'XVA') = ?"
     params: list[Any] = [as_of, asset_class, measure, component]
     if counterparty_id:
         where += " AND s.counterparty_id = ?"
         params.append(counterparty_id)
+    if risk_factor:
+        where += " AND upper(s.risk_factor) = upper(?)"
+        params.append(risk_factor)
     sql = f"""
         SELECT {key_expr} AS key, {label_expr} AS label, SUM(s.value) AS value
         FROM xva_sensitivity s JOIN dim_counterparty c ON c.counterparty_id = s.counterparty_id
         WHERE {where}
         GROUP BY 1, 2
-        HAVING SUM(s.value) <> 0
     """
+    return {k: (lbl, v or 0.0) for k, lbl, v in _rows(sql, params)}
+
+
+def _check_risk_factor(as_of: date, asset_class: str, measure: str, component: str, risk_factor: str | None) -> None:
+    """A risk factor that isn't stored for the selection gets a message listing the ones that are."""
+    if not risk_factor:
+        return
+    known = [r[0] for r in _rows(
+        "SELECT DISTINCT risk_factor FROM xva_sensitivity WHERE as_of = ? AND asset_class = ? AND measure = ? "
+        "AND COALESCE(component, 'XVA') = ? ORDER BY risk_factor", [as_of, asset_class, measure, component])]
+    if risk_factor.upper() not in {k.upper() for k in known if k}:
+        raise DataNotAvailable(
+            f"No {asset_class} {measure} risk factor {risk_factor} on {as_of}. Stored: {', '.join(known[:60]) or 'none'}."
+        )
+
+
+def sensitivities(
+    as_of: date,
+    asset_class: str,
+    measure: str | None,
+    group_by: str,
+    counterparty_id: str | None,
+    top_n: int,
+    component: str | None = None,
+    risk_factor: str | None = None,
+) -> SensitivityReport:
+    _require_date(as_of)
+    measure, spec, component = _sens_setup(asset_class, measure, component)
+    _check_risk_factor(as_of, asset_class, measure, component, risk_factor)
+    values = _sens_values(as_of, asset_class, measure, component, group_by, counterparty_id, risk_factor)
     rows = sorted(
-        sorted((SensRow(key=k, label=lbl, value=v) for k, lbl, v in _rows(sql, params)), key=lambda r: r.key),
+        sorted((SensRow(key=k, label=lbl, value=v) for k, (lbl, v) in values.items() if v != 0),
+               key=lambda r: r.key),
         key=lambda r: abs(r.value),
         reverse=True,
     )
@@ -449,10 +486,59 @@ def sensitivities(
         component=component,
         group_by=group_by,  # type: ignore[arg-type]
         counterparty_id=counterparty_id,
+        risk_factor=risk_factor.upper() if risk_factor else None,
         rows=rows[:top_n],
         total=sum(r.value for r in rows),
         truncated=len(rows) > top_n,
         provenance=_provenance([as_of], unit=spec["unit"]),
+    )
+
+
+def sensitivity_movers(
+    start: date,
+    end: date,
+    asset_class: str,
+    measure: str | None,
+    risk_factor: str | None,
+    group_by: str,
+    counterparty_id: str | None,
+    component: str | None,
+    top_n: int,
+) -> SensitivityMovers:
+    if start >= end:
+        raise DataNotAvailable("start must be earlier than end.")
+    _require_date(start)
+    _require_date(end)
+    measure, spec, component = _sens_setup(asset_class, measure, component)
+    _check_risk_factor(end, asset_class, measure, component, risk_factor)
+    before = _sens_values(start, asset_class, measure, component, group_by, counterparty_id, risk_factor)
+    after = _sens_values(end, asset_class, measure, component, group_by, counterparty_id, risk_factor)
+    rows = []
+    for key in set(before) | set(after):
+        lb, vb = before.get(key, ("", 0.0))
+        la, va = after.get(key, ("", 0.0))
+        if vb == 0 and va == 0:
+            continue
+        rows.append(SensMoverRow(key=key, label=la or lb, value_start=vb, value_end=va, change=va - vb))
+    rows.sort(key=lambda r: r.key)
+    rows.sort(key=lambda r: abs(r.change), reverse=True)
+    total_start = sum(r.value_start for r in rows)
+    total_end = sum(r.value_end for r in rows)
+    return SensitivityMovers(
+        start=start,
+        end=end,
+        asset_class=asset_class,  # type: ignore[arg-type]
+        measure=measure,
+        component=component,
+        group_by=group_by,  # type: ignore[arg-type]
+        risk_factor=risk_factor.upper() if risk_factor else None,
+        counterparty_id=counterparty_id,
+        rows=rows[:top_n],
+        total_start=total_start,
+        total_end=total_end,
+        total_change=total_end - total_start,
+        truncated=len(rows) > top_n,
+        provenance=_provenance([start, end], unit=spec["unit"]),
     )
 
 
@@ -575,6 +661,124 @@ def _driver_grouper():
         return next((g for g, pats in compiled if any(p.search(driver) for p in pats)), "Other")
 
     return group_of
+
+
+def pnl_driver_ranking(start: date, end: date, driver: str | None, driver_group: str | None,
+                       component: str | None, level: str, top_n: int) -> PnlDriverRanking:
+    if start >= end:
+        raise DataNotAvailable("start must be earlier than end.")
+    if bool(driver) == bool(driver_group):
+        raise DataNotAvailable("Give either driver (e.g. OIL_COMMODITIES) or driver_group (e.g. Commodities), not both.")
+    allowed = pnl_components()
+    component = (component or (allowed[0] if allowed else "")).upper() or None
+    if component and allowed and component not in allowed:
+        raise DataNotAvailable(f"P&L explain is stored for {', '.join(allowed)}, not {component}.")
+    _require_date(start)
+    _require_date(end)
+    comp_sql = " AND measure = ?" if component else ""
+    comp_params = [component] if component else []
+    stored = [r[0] for r in _rows(
+        f"SELECT DISTINCT driver FROM xva_pnl_explain WHERE as_of > ? AND as_of <= ?{comp_sql} ORDER BY driver",
+        [start, end, *comp_params])]
+    if not stored:
+        raise DataNotAvailable(f"No {component + ' ' if component else ''}P&L explain is loaded for {start} to {end}.")
+    if driver:
+        chosen = [d for d in stored if d.upper() == driver.upper()]
+        if not chosen:
+            close = [d for d in stored if driver.upper() in d.upper()]
+            raise DataNotAvailable(
+                f"No P&L driver {driver} for {start} to {end}. "
+                + (f"Did you mean: {', '.join(close)}?" if close else f"Drivers: {', '.join(stored)}.")
+            )
+    else:
+        group_of = _driver_grouper()
+        groups = list(dictionary().get("pnl_driver_groups") or {}) + ["Other"]
+        match = next((g for g in groups if g.upper() == str(driver_group).upper()), None)
+        chosen = [d for d in stored if match and group_of(d) == match]
+        if not chosen:
+            raise DataNotAvailable(f"No P&L in driver group {driver_group} for {start} to {end}. "
+                                   f"Groups: {', '.join(groups)}.")
+        driver_group = match
+    key_expr, label_expr = (e.format(t="p") for e in _GROUP[level])
+    rows = _rows(
+        f"""
+        SELECT {key_expr} AS key, {label_expr} AS label, SUM(p.value)
+        FROM xva_pnl_explain p JOIN dim_counterparty c ON c.counterparty_id = p.counterparty_id
+        WHERE p.as_of > ? AND p.as_of <= ?{" AND p.measure = ?" if component else ""}
+          AND p.driver IN ({db.placeholders(len(chosen))})
+        GROUP BY 1, 2
+        """,
+        [start, end, *comp_params, *chosen],
+    )
+    ranked = sorted(
+        sorted((DriverRankRow(key=k, label=lbl, value=v or 0.0) for k, lbl, v in rows if v), key=lambda r: r.key),
+        key=lambda r: abs(r.value),
+        reverse=True,
+    )
+    return PnlDriverRanking(
+        start=start,
+        end=end,
+        component=component,
+        driver=chosen[0] if driver else None,
+        driver_group=driver_group if not driver else None,
+        drivers_included=chosen,
+        level=level,  # type: ignore[arg-type]
+        rows=ranked[:top_n],
+        total=sum(r.value for r in ranked),
+        truncated=len(ranked) > top_n,
+        provenance=_provenance([start, end]),
+    )
+
+
+def credit_spread_curve(counterparty_id: str, start: date, end: date) -> CreditSpreadCurve:
+    if start > end:
+        raise DataNotAvailable("start must not be later than end.")
+    info = _rows("SELECT COALESCE(name, counterparty_id), rating FROM dim_counterparty WHERE counterparty_id = ?",
+                 [counterparty_id])
+    if not info:
+        raise DataNotAvailable(f"Unknown counterparty_id {counterparty_id}. Use search_counterparties first.")
+    rows = _rows(
+        "SELECT as_of, credit_curve, tenor_months, spread FROM xva_cpty_curve "
+        "WHERE counterparty_id = ? AND as_of IN (?, ?) ORDER BY tenor_months",
+        [counterparty_id, start, end],
+    )
+    by_date: dict[date, dict[int, float]] = {}
+    curve: dict[date, str | None] = {}
+    for d, cv, tenor, spread in rows:
+        by_date.setdefault(d, {})[int(tenor)] = spread
+        curve[d] = cv
+    missing = [d for d in dict.fromkeys([start, end]) if d not in by_date]
+    if missing:
+        loaded = [r[0] for r in _rows(
+            "SELECT DISTINCT as_of FROM xva_cpty_curve WHERE counterparty_id = ? ORDER BY as_of DESC LIMIT 10",
+            [counterparty_id])]
+        raise DataNotAvailable(
+            f"No credit spread curve for {counterparty_id} on {', '.join(map(str, missing))}. "
+            f"Latest dates with one: {', '.join(map(str, loaded)) or 'none'}."
+        )
+    a, b = by_date[start], by_date[end]
+    tenors = [
+        SpreadTenorRow(tenor_months=t, spread_start=a.get(t), spread_end=b.get(t),
+                       change=(b[t] - a[t]) if t in a and t in b else None)
+        for t in sorted(set(a) | set(b))
+    ]
+    shared = 1
+    if curve.get(end):
+        n = _rows("SELECT COUNT(DISTINCT counterparty_id) FROM xva_cpty_curve WHERE as_of = ? AND credit_curve = ?",
+                  [end, curve[end]])
+        shared = int(n[0][0]) if n else 1
+    return CreditSpreadCurve(
+        counterparty_id=counterparty_id,
+        name=info[0][0],
+        rating=None if info[0][1] is None else str(info[0][1]),
+        start=start,
+        end=end,
+        credit_curve_start=curve.get(start),
+        credit_curve_end=curve.get(end),
+        counterparties_on_curve=shared,
+        tenors=tenors,
+        provenance=_provenance([start, end], unit=str(dictionary().get("credit_spread_unit", "bp"))),
+    )
 
 
 # ---------------------------------------------------------------- reference

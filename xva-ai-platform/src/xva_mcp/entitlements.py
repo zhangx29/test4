@@ -26,6 +26,9 @@ TOOL_ROLES: dict[str, set[str]] = {
     "get_pnl_attribution": {"xva-admin", "xva-desk", "xva-exec"},
     "get_xva_sensitivities": {"xva-admin", "xva-desk", "xva-exec"},
     "get_xva_history": {"xva-admin", "xva-desk", "xva-exec"},
+    "get_sensitivity_movers": {"xva-admin", "xva-desk", "xva-exec"},  # executives: entity / risk factor only
+    "get_pnl_driver_ranking": {"xva-admin", "xva-desk", "xva-exec"},  # executives: entity or book only
+    "get_counterparty_credit_spreads": {"xva-admin", "xva-desk"},
     "get_counterparty_xva_timeseries": {"xva-admin", "xva-desk"},
     "search_counterparties": {"xva-admin", "xva-desk"},
     "compare_counterparty_variants": {"xva-admin", "xva-desk"},  # test variants: not for executives

@@ -506,7 +506,8 @@ class Fetcher:
                     raise SetupError(f"{label}: several procedures need merge_on (the key columns) in desk_csv.yaml")
                 start = self.history_from if dataset == "history" else None
                 parts = [self._run(item, d, label, start) for item in spec]
-                header, rows = merge_tables(parts, on, None if fill is None else str(fill))
+                how = str(entry.get("merge_how") or section.get("merge_how") or "left").lower()
+                header, rows = merge_tables(parts, on, None if fill is None else str(fill), how)
                 names = ", ".join(self._proc(item, label).sp for item in spec)
             else:
                 header, rows = self._run(spec, d, label, self.history_from if dataset == "history" else None)
